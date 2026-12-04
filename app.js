@@ -944,40 +944,41 @@ function viewInicio() {
     ${tile('Tickets', st.n, st.n ? `<span class="mute">${eur(st.total / st.n)} de media</span>` : '')}
     ${tile('Podrías ahorrar', save ? eur(save.diff) : '—', save ? `<span class="mute">comprando en ${esc(save.s.name)}</span>` : '<span class="mute">ya compras donde está más barato</span>')}
   </div>`;
-  h += monthChart(mine);
-  if (!cur.length) return h + `<div class="empty">No hay tickets en este periodo. Prueba con un periodo más largo.</div>`;
+  const mc = monthChart(mine);
+  if (!cur.length) return h + (mc ? `<section class="dsec">${mc}</section>` : '') + `<div class="empty">No hay tickets en este periodo. Prueba con un periodo más largo.</div>`;
+  h += `<div class="dash"><section class="dsec" style="order:1">${mc}</section>`;
 
   const stores = Object.entries(st.byStore).sort((a, b) => b[1] - a[1]), smax = stores[0][1];
-  h += `<h3>Dónde gastas</h3><div class="card">${stores.map(([sid, v]) => hbar(`${dot(sid)} ${esc(store(sid).name)}`, v, smax, esc(store(sid).color), eur(v), `${store(sid).name}: ${eur(v)} (${pctTxt(v / st.total * 100).replace('+', '')} del total)`)).join('')}</div>`;
+  h += `<section class="dsec" style="order:3"><h3>Dónde gastas</h3><div class="card">${stores.map(([sid, v]) => hbar(`${dot(sid)} ${esc(store(sid).name)}`, v, smax, esc(store(sid).color), eur(v), `${store(sid).name}: ${eur(v)} (${pctTxt(v / st.total * 100).replace('+', '')} del total)`)).join('')}</div></section>`;
 
   const cats = Object.entries(st.byCat).filter(c => c[1] > 0).sort((a, b) => b[1] - a[1]), cmax = cats[0]?.[1] || 1, ctot = cats.reduce((a, c) => a + c[1], 0);
   const top = cats.slice(0, 6), rest = cats.slice(6).reduce((a, c) => a + c[1], 0);
   if (rest > 0) top.push(['Resto', rest]);
-  h += `<h3>En qué gastas</h3><div class="card">${top.map(([c, v]) => hbar(`${CATS[c] ? catArt(c, 20) : ''} ${esc(c)}`, v, cmax, 'var(--s1)', `${eur(v)} <span class="mute">${Math.round(v / ctot * 100)} %</span>`, `${c}: ${eur(v)}`)).join('')}</div>`;
+  h += `<section class="dsec" style="order:2"><h3>En qué gastas</h3><div class="card">${top.map(([c, v]) => hbar(`${CATS[c] ? catArt(c, 20) : ''} ${esc(c)}`, v, cmax, 'var(--s1)', `${eur(v)} <span class="mute">${Math.round(v / ctot * 100)} %</span>`, `${c}: ${eur(v)}`)).join('')}</div></section>`;
 
   if (alt.length) {
     const amax = Math.max(...alt.map(r => Math.abs(r.diff)), 0.01);
-    h += `<h3>¿Y si hubieras comprado en otra tienda?</h3><div class="card"><p class="mute" style="margin-top:0">Lo que compraste en el periodo, con los últimos precios de cada tienda (solo productos que tienen precio en las dos).</p>
+    h += `<section class="dsec" style="order:4"><h3>¿Y si hubieras comprado en otra tienda?</h3><div class="card"><p class="mute" style="margin-top:0">Lo que compraste en el periodo, con los últimos precios de cada tienda (solo productos que tienen precio en las dos).</p>
       ${alt.map(r => { const w = Math.abs(r.diff) / amax * 50, sv = r.diff > 0;
         return `<div class="dv" data-tip="${esc(`${r.s.name}: ${eur(r.cost)} en vez de ${eur(r.paid)} (${r.n} productos)`)}"><div class="hl">${dot(r.s.id)} ${esc(r.s.name)}</div>
           <div class="dt"><i class="${sv ? 'sv' : 'mc'}" style="width:${Math.max(1, w).toFixed(1)}%;${sv ? 'left:50%' : `right:50%`}"></i></div>
           <b class="num ${sv ? 'down' : 'up'}">${sv ? 'ahorras ' : 'pagas '}${eur(Math.abs(r.diff))}</b></div>`; }).join('')}
-      <p class="mute legend"><span class="sw sv"></span>Te habría salido más barato <span class="sw mc"></span>Más caro</p></div>`;
+      <p class="mute legend"><span class="sw sv"></span>Te habría salido más barato <span class="sw mc"></span>Más caro</p></div></section>`;
   }
 
   const prods = Object.values(st.byProd).sort((a, b) => b.spent - a.spent).slice(0, 6);
-  if (prods.length) h += `<h3>Productos en los que más gastas</h3><div class="card">${prods.map(r => {
+  if (prods.length) h += `<section class="dsec" style="order:5"><h3>Productos en los que más gastas</h3><div class="card">${prods.map(r => {
     const p = prod(r.pid), b = bestFor(r.pid), mainSid = Object.entries(r.sids).sort((a, c) => c[1] - a[1])[0][0], my = latest(r.pid, mainSid);
     const gain = b && my && b.s.id !== mainSid ? cmpPrice(p, my).v - cmpPrice(p, b.e).v : 0;
     return `<button class="ghost item tleft" style="width:100%" data-act="openProd" data-pid="${esc(p.id)}">${pimg(p)}<span class="grow"><span class="name">${esc(p.name)}</span><br><span class="mute">${r.times} ${r.times === 1 ? 'vez' : 'veces'}${gain > 0.005 ? ` · <span class="down">${eur(cmpPrice(p, b.e).v)} en ${esc(b.s.name)}</span>` : b ? ' · ya lo compras al mejor precio' : ''}</span></span><b class="num">${eur(r.spent)}</b></button>`;
-  }).join('')}</div>`;
+  }).join('')}</div></section>`;
 
   const moves = dashPriceMoves(st, P.from), ups = moves.filter(m => m.ch > 0).slice(0, 4), downs = moves.filter(m => m.ch < 0).slice(0, 4);
   if (ups.length || downs.length) {
     const mv = m => `<button class="ghost item tleft" style="width:100%" data-act="openProd" data-pid="${esc(m.p.id)}"><span class="grow"><span class="name">${esc(m.p.name)}</span><br><span class="mute">${dot(m.sid)} ${esc(store(m.sid).name)} · ${eur(m.a)} → ${eur(m.b)} ${esc(m.lab)}</span></span><b class="num ${m.ch > 0 ? 'up' : 'down'}">${m.ch > 0 ? '▲' : '▼'} ${pctTxt(m.ch)}</b></button>`;
-    h += `<h3>Precios de lo que compras</h3><div class="opt cols">${ups.length ? `<div class="card"><b>Han subido</b>${ups.map(mv).join('')}</div>` : ''}${downs.length ? `<div class="card"><b>Han bajado</b>${downs.map(mv).join('')}</div>` : ''}</div>`;
+    h += `<section class="dsec" style="order:6"><h3>Precios de lo que compras</h3><div class="opt cols">${ups.length ? `<div class="card"><b>Han subido</b>${ups.map(mv).join('')}</div>` : ''}${downs.length ? `<div class="card"><b>Han bajado</b>${downs.map(mv).join('')}</div>` : ''}</div></section>`;
   }
-  return h;
+  return h + '</div>';
 }
 // Tooltip de los gráficos (ratón y toque).
 function dashTip(e) {
@@ -1087,7 +1088,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.6.0</p>`;
+    <p class="mute">SuperCompara · versión 0.6.1</p>`;
 }
 
 /* ---------- Cuenta ---------- */

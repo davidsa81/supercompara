@@ -127,6 +127,40 @@ details summary{cursor:pointer;margin-top:8px;font-size:14px}
 .avatar{width:36px;height:36px;border-radius:50%;background:var(--red);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:800;flex:none}
 @media(max-width:600px){h2{font-size:24px}.grid3{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.grid3>:first-child{grid-column:1/-1}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* ---------- Tablet y escritorio ---------- */
+.dash{display:block}.dsec{min-width:0}
+@media(min-width:700px){
+  main{max-width:1040px;padding:20px 28px}
+  h2{font-size:32px}
+  .pgrid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}
+  .kpis{grid-template-columns:repeat(4,minmax(0,1fr))}.kpi.wide{grid-column:span 2}
+  .chips{flex-wrap:wrap;overflow:visible}
+  .hb,.dv{grid-template-columns:minmax(0,12em) minmax(0,1fr) auto}
+  .toast{bottom:100px}
+}
+@media(min-width:1000px){
+  body{padding-bottom:24px;padding-left:232px;font-size:17px}
+  header{margin-left:-232px;padding-left:28px;padding-right:32px}
+  nav.tabs{top:64px;bottom:0;right:auto;width:232px;flex-direction:column;justify-content:flex-start;gap:4px;padding:16px 12px;border-top:0;border-right:1px solid var(--line)}
+  nav.tabs button{flex:none;flex-direction:row;justify-content:flex-start;gap:14px;min-height:50px;padding:10px 16px;font-size:16px;border-radius:12px}
+  nav.tabs button:hover{background:var(--bg)}
+  nav.tabs button.on{background:var(--redbg)}
+  main{max-width:1280px;padding:24px 36px}
+  h2{font-size:36px}h3{font-size:19px}
+  .card{padding:18px 20px}
+  button,.btn{font-size:16px}
+  .mute{font-size:15px}
+  .pgrid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
+  .price{font-size:22px}
+  .dash{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 20px;align-items:stretch}.dsec{display:flex;flex-direction:column}.dsec>.card,.dsec>.opt{flex:1}
+  .dsec .opt.cols{grid-template-columns:minmax(0,1fr)}
+  .dsec.full{grid-column:1/-1}
+  .kpi .kv{font-size:32px}.kpi.wide .kv{font-size:46px}
+  .toast{bottom:32px;left:calc(50% + 116px)}
+  dialog{max-width:820px}
+}
+@media(min-width:1500px){main{max-width:1440px}.pgrid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}}
 </style>
 </head>
 <body>
