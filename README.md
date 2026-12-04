@@ -9,7 +9,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
 - **Productos genéricos**: "Leche entera 1 L" agrupa Hacendado, Consum, Milbona… para comparar marcas blancas.
 - **Lista optimizada por persona**: mejor tienda única, mejor combinación de 2 tiendas, mínimo absoluto y ahorro frente a tu súper habitual.
 - **Tickets**:
-  - Foto o PDF del ticket leído con IA (Claude, de Anthropic) con la clave de API de cada usuario.
+  - Fotos (varias capturas, aunque se solapen) o PDF del ticket leídos con IA (Claude, de Anthropic) en el servidor.
   - Gratis: pegar el texto del ticket (Google Lens / Texto en vivo / ticket digital).
   - Pantalla de revisión; lo que relacionas se recuerda para el siguiente ticket de esa tienda.
   - Comparación "¿y en otros súper?" y gasto por mes.
