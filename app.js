@@ -1,20 +1,40 @@
-/* SuperCompara — fase 1: catálogo, precios por súper, lista optimizada, escáner. */
+/* SuperCompara — fase 2: catálogo con fotos, precios por súper, lista optimizada por usuario,
+   escáner de códigos y lectura de tickets (IA o texto). */
 {
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const today = () => ymd(new Date());
 const eur = n => n == null || isNaN(n) ? '—' : n.toLocaleString('es-ES', {style:'currency', currency:'EUR'});
+const num = s => +String(s ?? '').replace(',', '.');
+const fdate = d => d ? d.split('-').reverse().join('/') : '';
 const KEY = 'supercompara.v1';
 const STALE_DAYS = 60;
+const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.11.0/+esm';
 
+/* Cadenas nacionales con presencia en la Región de Murcia (las regionales pequeñas, fuera). */
 const DEFAULT_STORES = [
   ['mercadona','Mercadona','#0a8a3a'],['consum','Consum','#f08a00'],['carrefour','Carrefour','#1f5fc9'],
   ['lidl','Lidl','#0b4ea2'],['aldi','Aldi','#1b2a5c'],['dia','Dia','#e0161e'],['alcampo','Alcampo','#c4161c'],
-  ['supercor','Supercor','#3a7d44'],['masymas','Masymas','#b5122f'],['eroski','Eroski','#9c1d2a']
+  ['eroski','Eroski','#9c1d2a'],['supercor','Supercor','#3a7d44']
 ].map(([id,name,color]) => ({id, name, color, on: true}));
-const CATS = ['Frutas y verduras','Carne y pescado','Lácteos y huevos','Panadería','Despensa','Bebidas','Congelados','Limpieza','Higiene','Bebé y mascotas','Otros'];
 const UNITS = ['ud','kg','g','l','ml'];
+/* Categorías con su ilustración (se usa cuando el producto no tiene foto). */
+const CATS = {
+  'Frutas y verduras': [100, '<circle cx="24" cy="28" r="13"/><path d="M24 15c0-5 3-8 7-9-1 5-3 8-7 9z" opacity=".7"/>'],
+  'Carne y pescado':   [8,   '<path d="M8 26c6-9 20-11 30-4l6-5v18l-6-5c-10 7-24 5-30-4z"/><circle cx="16" cy="25" r="2" fill="#fff"/>'],
+  'Lácteos y huevos':  [205, '<path d="M18 6h12v6l4 7v23H14V19l4-7z"/><rect x="17" y="24" width="14" height="9" fill="#fff" opacity=".8"/>'],
+  'Panadería':         [32,  '<path d="M8 30c0-10 7-16 16-16s16 6 16 16v6H8z"/><path d="M16 22l4 8M24 20l2 10M32 22l-2 8" stroke="#fff" stroke-width="2" fill="none" opacity=".7"/>'],
+  'Despensa':          [45,  '<rect x="12" y="14" width="24" height="28" rx="4"/><rect x="10" y="8" width="28" height="7" rx="2" opacity=".7"/><rect x="16" y="22" width="16" height="10" fill="#fff" opacity=".8"/>'],
+  'Bebidas':           [190, '<path d="M20 4h8v8l4 6v24a3 3 0 01-3 3H19a3 3 0 01-3-3V18l4-6z"/><rect x="16" y="24" width="16" height="8" fill="#fff" opacity=".8"/>'],
+  'Congelados':        [215, '<path d="M24 6v36M8 15l32 18M8 33l32-18" stroke="currentColor" stroke-width="4" stroke-linecap="round" fill="none"/>'],
+  'Limpieza':          [265, '<path d="M20 4h10v6h-4v4h6l2 6v22H14V20l4-6h4v-4h-2z"/><path d="M30 6h8" stroke="currentColor" stroke-width="3"/>'],
+  'Higiene':           [320, '<rect x="12" y="18" width="24" height="24" rx="5"/><path d="M20 18v-6h8v6M28 9h8" stroke="currentColor" stroke-width="3" fill="none"/>'],
+  'Bebé y mascotas':   [150, '<circle cx="16" cy="16" r="4"/><circle cx="32" cy="16" r="4"/><circle cx="10" cy="26" r="4"/><circle cx="38" cy="26" r="4"/><path d="M14 38c0-8 5-12 10-12s10 4 10 12c0 4-5 4-10 2-5 2-10 2-10-2z"/>'],
+  'Otros':             [0,   '<rect x="10" y="16" width="28" height="24" rx="3"/><path d="M10 16l6-8h16l6 8" opacity=".7"/>']
+};
+const CAT_NAMES = Object.keys(CATS);
 
 /* ---------- Datos ---------- */
 function seed() {
@@ -29,29 +49,55 @@ function seed() {
     ['Pan de molde','Panadería',.45,'kg',{mercadona:1.20,consum:1.35,carrefour:1.15,lidl:1.09,dia:1.25}],
     ['Café molido natural','Despensa',.25,'kg',{mercadona:2.90,consum:3.15,carrefour:2.85,lidl:2.79,aldi:2.75}],
     ['Detergente líquido 40 lavados','Limpieza',1,'ud',{mercadona:5.50,consum:6.20,carrefour:5.95,lidl:4.99,dia:5.75}],
-    ['Agua mineral 6×1,5 L','Bebidas',9,'l',{mercadona:1.74,consum:1.95,carrefour:1.68,lidl:1.59,aldi:1.62}]
+    ['Agua mineral 6×1,5 L','Bebidas',9,'l',{mercadona:1.74,consum:1.95,carrefour:1.68,lidl:1.59,aldi:1.62}],
+    ['Gel de ducha','Higiene',.75,'l',{mercadona:1.65,consum:1.89,carrefour:1.75,lidl:1.49}],
+    ['Guisantes congelados','Congelados',1,'kg',{mercadona:1.95,consum:2.15,carrefour:1.89,lidl:1.79,aldi:1.85}]
   ];
-  const s = {v:1, sample:true, stores:DEFAULT_STORES, home:'consum', products:[], prices:[], list:[]};
-  const d = new Date(); d.setDate(d.getDate()-5);
-  const date = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  const s = blank(); s.sample = true;
+  const d = new Date(); d.setDate(d.getDate()-5); const date = ymd(d);
   P.forEach(([name,cat,amount,unit,pr], i) => {
     const id = uid() + i;
     s.products.push({id, name, brand:'', cat, amount, unit, ean:'', img:''});
     Object.entries(pr).forEach(([sid,price]) => s.prices.push({id:uid()+sid, pid:id, sid, price, amount, unit, brand:'', date, offer:''}));
-    if (i < 7) s.list.push({pid:id, qty: i===4 ? 2 : 1, done:false});
+    if (i < 7) s.lists.u1.push({pid:id, qty: i===4 ? 2 : 1, done:false});
   });
+  // Un ticket de ejemplo para enseñar la comparación.
+  const t = {id: uid(), uid:'u1', sid:'consum', date, total:0, lines:[]};
+  [[0,2],[2,1],[3,1],[5,1.2],[6,1]].forEach(([i,q]) => { const w = i === 5;
+    const p = s.products[i], e = s.prices.find(x => x.pid === p.id && x.sid === 'consum');
+    const total = Math.round(e.price * q * 100) / 100;
+    t.lines.push({raw: p.name.toUpperCase(), pid: p.id, qty: q, q, w, total}); t.total += total;
+  });
+  s.tickets.push(t);
   return s;
 }
+function blank() {
+  return {v:2, sample:false, stores: DEFAULT_STORES.map(s => ({...s})), home:'consum', users:[{id:'u1', name:'Yo'}], cur:'u1',
+    products:[], prices:[], lists:{u1:[]}, tickets:[], aliases:{}, cfg:{cp:'30510', key:'', model:'claude-opus-5-5'}};
+}
+function migrate(d) {
+  if (d.v === 1) {
+    const b = blank();
+    d = {...b, ...d, v:2, lists:{u1: d.list || []}};
+    delete d.list;
+    d.stores = d.stores.filter(s => s.id !== 'masymas' || d.prices.some(p => p.sid === 'masymas'));
+  }
+  return d;
+}
 function load() {
-  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.v === 1) return d; } catch (e) {}
+  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && (d.v === 1 || d.v === 2)) return migrate(d); } catch (e) {}
   return seed();
 }
 let S = load();
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+let saveFail = false;
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); saveFail = false; } catch (e) { if (!saveFail) toast('No se pudo guardar: memoria llena. Exporta una copia.'); saveFail = true; } }
 
-const store = sid => S.stores.find(s => s.id === sid) || {id:sid, name:sid, color:'#888'};
+const store = sid => S.stores.find(s => s.id === sid) || {id:sid, name:sid || '?', color:'#888'};
 const prod = pid => S.products.find(p => p.id === pid);
 const activeStores = () => S.stores.filter(s => s.on);
+const L = () => (S.lists[S.cur] ||= []);
+const me = () => S.users.find(u => u.id === S.cur) || S.users[0];
+const who = (mine, of) => S.users.length > 1 ? `${of} de ${esc(me().name)}` : mine;
 
 /* ---------- Precios por unidad ---------- */
 function base(amount, unit) {
@@ -67,7 +113,7 @@ function latest(pid, sid) {
   for (const e of S.prices) if (e.pid === pid && e.sid === sid && (!best || e.date > best.date || (e.date === best.date && e.id > best.id))) best = e;
   return best;
 }
-function daysOld(date) { return Math.round((new Date(today()) - new Date(date)) / 864e5); }
+const daysOld = date => Math.round((new Date(today()) - new Date(date)) / 864e5);
 /* Coste de comprar qty "unidades de referencia" del producto en una tienda */
 function costAt(pid, qty, sid) {
   const p = prod(pid), e = latest(pid, sid);
@@ -85,14 +131,30 @@ function bestFor(pid) {
   return b;
 }
 
+/* ---------- Imágenes ---------- */
+function catArt(cat, size = 56) {
+  const [h, svg] = CATS[cat] || CATS['Otros'];
+  return `<svg class="art" viewBox="0 0 48 48" width="${size}" height="${size}" style="--h:${h}" aria-hidden="true"><g fill="currentColor">${svg}</g></svg>`;
+}
+const pimg = (p, cls = 'thumb') => p.img
+  ? `<img class="${cls}" src="${esc(p.img)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'${cls} ph',innerHTML:this.dataset.ph}))" data-ph="${esc(catArt(p.cat))}">`
+  : `<span class="${cls} ph">${catArt(p.cat)}</span>`;
+async function shrink(file, max, q = .82) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', q);
+}
+
 /* ---------- Optimización de la lista ---------- */
 function optimize() {
-  const items = S.list.filter(i => prod(i.pid));
+  const items = L().filter(i => prod(i.pid));
   const stores = activeStores();
-  const C = {}; // C[sid][k] = coste del artículo k en sid
+  const C = {};
   stores.forEach(s => C[s.id] = items.map(i => costAt(i.pid, i.qty, s.id)));
   const plan = sids => {
-    let total = 0, miss = [], lines = {};
+    let total = 0; const miss = [], lines = {};
     items.forEach((it, k) => {
       let bs = null;
       sids.forEach(sid => { const c = C[sid][k]; if (c != null && (bs == null || c < C[bs][k])) bs = sid; });
@@ -105,57 +167,52 @@ function optimize() {
   const pairs = [];
   for (let i = 0; i < stores.length; i++) for (let j = i+1; j < stores.length; j++) pairs.push(plan([stores[i].id, stores[j].id]));
   pairs.sort(rank);
-  const all = plan(stores.map(s => s.id));
-  const home = S.home && C[S.home] ? plan([S.home]) : null;
-  return {items, singles, pair: pairs[0], all, home};
+  return {items, singles, pair: pairs[0], all: plan(stores.map(s => s.id)), home: S.home && C[S.home] ? plan([S.home]) : null};
 }
 
 /* ---------- UI helpers ---------- */
 let tab = 'lista', catFilter = '', query = '', shopStore = '';
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2200); }
-function openDlg(html) { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2600); }
+function openDlg(html) { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); $('#dlgBody').scrollTop = 0; }
 function closeDlg() { $('#dlg').close(); }
 const sizeTxt = p => `${String(p.amount).replace('.', ',')} ${p.unit === 'l' ? 'L' : p.unit}`;
 const storeOpts = (sel, all) => (all ? S.stores : activeStores()).map(s => `<option value="${esc(s.id)}"${s.id===sel?' selected':''}>${esc(s.name)}</option>`).join('');
+const dot = sid => `<span class="dot" style="background:${esc(store(sid).color)}"></span>`;
+const X = `<button class="ghost" data-act="close" aria-label="Cerrar">✕</button>`;
 
 function render() {
   document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  $('#hdrInfo').textContent = `${S.products.length} productos · ${activeStores().length} súper`;
+  $('#userBtn').textContent = me().name;
   const v = $('#view');
-  if (tab === 'lista') v.innerHTML = viewLista();
-  else if (tab === 'productos') v.innerHTML = viewProductos();
-  else if (tab === 'tienda') v.innerHTML = viewTienda();
-  else v.innerHTML = viewAjustes();
+  v.innerHTML = {lista: viewLista, productos: viewProductos, tickets: viewTickets, tienda: viewTienda, ajustes: viewAjustes}[tab]();
 }
 const sampleBanner = () => S.sample ? `<div class="banner">Estás viendo <b>datos de ejemplo con precios inventados</b>. Bórralos en <b>Ajustes</b> cuando empieces con los tuyos.</div>` : '';
 
 /* ---------- Vista: Lista ---------- */
-function ticket(title, color, lines, total, note) {
-  return `<div class="ticket"><h4>${color ? `<span class="dot" style="background:${esc(color)}"></span>` : ''}${esc(title)}</h4>
+function ticket(title, sid, lines, total, note) {
+  return `<div class="ticket"><h4>${sid ? dot(sid) : ''}${esc(title)}</h4>
     ${lines.map(l => `<div class="tl"><span>${esc(l[0])}</span><span class="num">${l[1]}</span></div>`).join('')}
     <div class="tl tot"><span>Total</span><span class="num">${eur(total)}</span></div>${note ? `<p class="mute" style="margin:6px 0 0">${note}</p>` : ''}</div>`;
 }
 function planTickets(pl) {
-  return Object.entries(pl.lines).map(([sid, ls]) => {
-    const t = ls.reduce((a, l) => a + l.c, 0);
-    return ticket(store(sid).name, store(sid).color, ls.map(l => [`${l.it.qty}× ${prod(l.it.pid).name}`, eur(l.c)]), t);
-  }).join('');
+  return Object.entries(pl.lines).map(([sid, ls]) => ticket(store(sid).name, sid,
+    ls.map(l => [`${l.it.qty}× ${prod(l.it.pid).name}`, eur(l.c)]), ls.reduce((a, l) => a + l.c, 0))).join('');
 }
 function viewLista() {
   const o = optimize();
-  const names = S.products.map(p => `<option value="${esc(p.name)}">`).join('');
-  let h = sampleBanner() + `<h2>Lista de la compra</h2>
+  let h = sampleBanner() + `<h2>${who('Mi lista de la compra', 'Lista')}</h2>
   <form id="addList" class="row card" autocomplete="off">
     <input id="addListName" list="prodNames" placeholder="Añadir producto…" class="grow" style="width:auto">
     <input id="addListQty" type="number" min="1" value="1" style="width:72px" aria-label="Cantidad">
-    <button class="pri">Añadir</button><datalist id="prodNames">${names}</datalist>
+    <button class="pri">Añadir</button><datalist id="prodNames">${S.products.map(p => `<option value="${esc(p.name)}">`).join('')}</datalist>
   </form>`;
   if (!o.items.length) return h + `<div class="empty">Tu lista está vacía. Añade productos aquí o desde <b>Productos</b>.</div>`;
-  h += `<div class="card">${o.items.map((it) => {
+  h += `<div class="card">${o.items.map(it => {
     const p = prod(it.pid), b = bestFor(it.pid);
     return `<div class="item${it.done?' done':''}">
-      <input type="checkbox" data-act="toggle" data-pid="${esc(it.pid)}" ${it.done?'checked':''} style="width:22px;min-height:22px" aria-label="Comprado">
-      <div class="grow"><div class="name">${esc(p.name)}</div><div class="mute">${esc(sizeTxt(p))}${b ? ` · más barato en <b>${esc(b.s.name)}</b>` : ' · <span class="tag warn">sin precios</span>'}</div></div>
+      <input type="checkbox" data-act="toggle" data-pid="${esc(it.pid)}" ${it.done?'checked':''} class="chk" aria-label="Comprado">
+      ${pimg(p)}
+      <button class="ghost grow tleft" data-act="openProd" data-pid="${esc(p.id)}"><div class="name">${esc(p.name)}</div><div class="mute">${esc(sizeTxt(p))}${b ? ` · mejor en <b>${esc(b.s.name)}</b>` : ' · <span class="tag warn">sin precios</span>'}</div></button>
       <button class="sm" data-act="qty" data-d="-1" data-pid="${esc(it.pid)}" aria-label="Menos">−</button><b class="num">${it.qty}</b>
       <button class="sm" data-act="qty" data-d="1" data-pid="${esc(it.pid)}" aria-label="Más">+</button></div>`;
   }).join('')}
@@ -163,17 +220,17 @@ function viewLista() {
 
   const best1 = o.singles[0], pair = o.pair, all = o.all, home = o.home;
   const ref = home && !home.miss.length ? home : null;
-  const saving = (pl) => ref && !pl.miss.length ? ref.total - pl.total : null;
-  const sv = pair ? saving(pair) : null;
+  const saving = pl => ref && !pl.miss.length ? ref.total - pl.total : null;
   h += `<h3>¿Dónde me sale más barata?</h3>`;
   if (best1) {
     const s1 = saving(best1);
     h += `<div class="card"><div class="mute">Comprando todo en una sola tienda</div>
-      <div class="row" style="align-items:baseline"><span class="big">${eur(best1.total)}</span><span><span class="dot" style="background:${esc(store(best1.sids[0]).color)}"></span> <b>${esc(store(best1.sids[0]).name)}</b></span></div>
+      <div class="row" style="align-items:baseline"><span class="big">${eur(best1.total)}</span><span>${dot(best1.sids[0])} <b>${esc(store(best1.sids[0]).name)}</b></span></div>
       ${best1.miss.length ? `<p class="mute">Faltan precios de: ${best1.miss.map(i => esc(prod(i.pid).name)).join(', ')}</p>` : ''}
       ${s1 > 0.005 ? `<p><span class="tag">Ahorras ${eur(s1)}</span> frente a ${esc(store(S.home).name)} (${eur(ref.total)})</p>` : ''}</div>`;
   }
-  if (pair && pair.total < best1.total - 0.005 && Object.keys(pair.lines).length === 2) {
+  if (pair && best1 && pair.total < best1.total - 0.005 && Object.keys(pair.lines).length === 2) {
+    const sv = saving(pair);
     h += `<div class="card"><div class="mute">Repartiendo la compra entre dos tiendas</div>
       <div class="row" style="align-items:baseline"><span class="big">${eur(pair.total)}</span>${sv > 0.005 ? `<span class="tag">Ahorras ${eur(sv)}</span>` : ''}</div>
       <p class="mute">${eur(best1.total - pair.total)} menos que ir solo a ${esc(store(best1.sids[0]).name)}. Compensa si las dos te pillan cerca.</p>
@@ -181,31 +238,31 @@ function viewLista() {
   }
   h += `<details class="card"><summary><b>Precio mínimo posible</b> (cada producto en su tienda más barata): ${eur(all.total)}</summary><div class="opt cols" style="margin-top:10px">${planTickets(all)}</div></details>`;
   h += `<details class="card"><summary><b>Ranking de tiendas</b></summary><table><thead><tr><th>Tienda</th><th class="num">Total</th><th class="num">Faltan</th></tr></thead><tbody>
-    ${o.singles.map((p,i) => `<tr class="${i===0?'best':''}"><td><span class="dot" style="background:${esc(store(p.sids[0]).color)}"></span> ${esc(store(p.sids[0]).name)}</td><td class="num">${eur(p.total)}</td><td class="num">${p.miss.length || ''}</td></tr>`).join('')}
+    ${o.singles.map((p,i) => `<tr class="${i===0?'best':''}"><td>${dot(p.sids[0])} ${esc(store(p.sids[0]).name)}</td><td class="num">${eur(p.total)}</td><td class="num">${p.miss.length || ''}</td></tr>`).join('')}
     </tbody></table><p class="mute">Si una tienda no tiene precio para algún producto, su total no lo incluye.</p></details>`;
   return h;
 }
 
-/* ---------- Vista: Productos ---------- */
+/* ---------- Vista: Productos (cuadrícula con fotos) ---------- */
 function viewProductos() {
   const q = query.toLowerCase();
   const list = S.products.filter(p => (!catFilter || p.cat === catFilter) && (!q || (p.name + ' ' + p.brand + ' ' + p.ean).toLowerCase().includes(q)));
-  const used = CATS.filter(c => S.products.some(p => p.cat === c));
+  const used = CAT_NAMES.filter(c => S.products.some(p => p.cat === c));
   let h = sampleBanner() + `<h2>Productos</h2>
     <div class="row" style="margin-bottom:10px"><input id="q" type="search" placeholder="Buscar por nombre, marca o código" value="${esc(query)}" class="grow" style="width:auto">
-    <button data-act="scanFind" aria-label="Escanear para buscar">Escanear</button><button class="pri" data-act="newProd">Nuevo</button></div>
-    <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>`;
+    <button data-act="scanFind">Escanear</button><button class="pri" data-act="newProd">Nuevo</button></div>
+    <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>`;
   if (!list.length) return h + `<div class="empty">No hay productos${q||catFilter?' con ese filtro':''}. Pulsa <b>Nuevo</b> o escanea un código.</div>`;
   const groups = {};
   list.forEach(p => (groups[p.cat] ||= []).push(p));
-  for (const c of [...CATS, ...Object.keys(groups).filter(c => !CATS.includes(c))]) {
+  for (const c of [...CAT_NAMES, ...Object.keys(groups).filter(c => !CATS[c])]) {
     if (!groups[c]) continue;
-    h += `<h3>${esc(c)}</h3><div class="card">` + groups[c].sort((a,b) => a.name.localeCompare(b.name, 'es')).map(p => {
-      const b = bestFor(p.id), inList = S.list.some(i => i.pid === p.id);
-      return `<div class="item">${p.img ? `<img class="thumb" src="${esc(p.img)}" alt="">` : ''}
-        <button class="ghost grow" style="text-align:left;padding:0" data-act="openProd" data-pid="${esc(p.id)}"><div class="name">${esc(p.name)}</div>
-        <div class="mute">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))}${b ? ` · desde <b>${eur(b.up.v)}</b> ${unitLabel(b.up.u)} en ${esc(b.s.name)}` : ''}</div></button>
-        <button class="sm" data-act="addList" data-pid="${esc(p.id)}">${inList ? 'En lista ✓' : '+ Lista'}</button></div>`;
+    h += `<h3>${esc(c)}</h3><div class="pgrid">` + groups[c].sort((a,b) => a.name.localeCompare(b.name, 'es')).map(p => {
+      const b = bestFor(p.id), inList = L().some(i => i.pid === p.id);
+      return `<div class="pcard"><button class="ghost pbody" data-act="openProd" data-pid="${esc(p.id)}">${pimg(p, 'pic')}
+        <span class="name">${esc(p.name)}</span><span class="mute">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))}</span>
+        ${b ? `<span class="price">${eur(b.up.v)} <small>${unitLabel(b.up.u)}</small></span><span class="mute">${dot(b.s.id)} ${esc(b.s.name)}</span>` : `<span class="tag warn">sin precios</span>`}</button>
+        <button class="sm addl${inList ? ' in' : ''}" data-act="addList" data-pid="${esc(p.id)}">${inList ? 'En lista ✓' : '+ Lista'}</button></div>`;
     }).join('') + `</div>`;
   }
   return h;
@@ -213,14 +270,17 @@ function viewProductos() {
 
 function prodForm(p) {
   p = p || {id:'', name:'', brand:'', cat:'Despensa', amount:1, unit:'ud', ean:'', img:''};
-  return `<div class="hd"><h2>${p.id ? 'Editar producto' : 'Nuevo producto'}</h2><button class="ghost" data-act="close" aria-label="Cerrar">✕</button></div>
+  return `<div class="hd"><h2>${p.id ? 'Editar producto' : 'Nuevo producto'}</h2>${X}</div>
   <form id="prodForm" data-pid="${esc(p.id)}">
+    <div class="row" style="align-items:center"><span id="fPrev">${pimg(p, 'pic big')}</span>
+      <div class="grow"><label class="btn" style="margin:0 0 8px;display:inline-flex;align-items:center;color:var(--ink)">Hacer o elegir foto<input type="file" id="fPhoto" accept="image/*" capture="environment" hidden></label>
+      <div><button type="button" class="sm" data-act="noPhoto">Quitar foto</button></div></div></div>
     <label for="fEan">Código de barras (opcional)</label>
     <div class="row"><input id="fEan" inputmode="numeric" value="${esc(p.ean)}" class="grow" style="width:auto"><button type="button" data-act="scanForm">Escanear</button></div>
     <p class="mute" id="offMsg"></p>
     <label for="fName">Nombre genérico (para comparar entre marcas)</label><input id="fName" required value="${esc(p.name)}" placeholder="Leche entera">
     <label for="fBrand">Marca habitual (opcional)</label><input id="fBrand" value="${esc(p.brand)}" placeholder="Hacendado, Pascual…">
-    <div class="grid3"><div><label for="fCat">Categoría</label><select id="fCat">${CATS.map(c => `<option${c===p.cat?' selected':''}>${esc(c)}</option>`).join('')}</select></div>
+    <div class="grid3"><div><label for="fCat">Categoría</label><select id="fCat">${CAT_NAMES.map(c => `<option${c===p.cat?' selected':''}>${esc(c)}</option>`).join('')}</select></div>
     <div><label for="fAmt">Cantidad</label><input id="fAmt" type="number" step="any" min="0" value="${esc(p.amount)}"></div>
     <div><label for="fUnit">Unidad</label><select id="fUnit">${UNITS.map(u => `<option${u===p.unit?' selected':''}>${u}</option>`).join('')}</select></div></div>
     <input type="hidden" id="fImg" value="${esc(p.img)}">
@@ -233,23 +293,23 @@ function prodDetail(pid) {
   const rows = S.stores.map(s => ({s, e: latest(pid, s.id)})).filter(r => r.e || r.s.on)
     .map(r => ({...r, up: r.e ? unitPrice(r.e) : null})).sort((a,b) => (a.up ? a.up.v : 1e9) - (b.up ? b.up.v : 1e9));
   const hist = S.prices.filter(e => e.pid === pid).sort((a,b) => b.date.localeCompare(a.date)).slice(0, 30);
-  openDlg(`<div class="hd"><h2>${esc(p.name)}</h2><button class="sm" data-act="editProd" data-pid="${esc(pid)}">Editar</button><button class="ghost" data-act="close" aria-label="Cerrar">✕</button></div>
-    <p class="mute" style="margin-top:0">${esc([p.brand, sizeTxt(p), p.cat, p.ean].filter(Boolean).join(' · '))}</p>
+  openDlg(`<div class="hd"><h2>${esc(p.name)}</h2><button class="sm" data-act="editProd" data-pid="${esc(pid)}">Editar</button>${X}</div>
+    <div class="row" style="margin-bottom:8px">${pimg(p, 'pic big')}<p class="mute grow" style="margin:0">${esc([p.brand, sizeTxt(p), p.cat, p.ean].filter(Boolean).join(' · '))}</p></div>
     <table><thead><tr><th>Tienda</th><th class="num">Precio</th><th class="num">Por unidad</th><th class="num">Fecha</th></tr></thead><tbody>
-    ${rows.map((r,i) => `<tr class="${i===0&&r.e?'best':''}"><td><span class="dot" style="background:${esc(r.s.color)}"></span> ${esc(r.s.name)}${r.e&&r.e.brand?`<div class="mute">${esc(r.e.brand)} · ${esc(String(r.e.amount).replace('.',','))} ${esc(r.e.unit)}</div>`:''}${r.e&&r.e.offer?`<div><span class="tag warn">${esc(r.e.offer)}</span></div>`:''}</td>
+    ${rows.map((r,i) => `<tr class="${i===0&&r.e?'best':''}"><td>${dot(r.s.id)} ${esc(r.s.name)}${r.e&&r.e.brand?`<div class="mute">${esc(r.e.brand)} · ${esc(String(r.e.amount).replace('.',','))} ${esc(r.e.unit)}</div>`:''}${r.e&&r.e.offer?`<div><span class="tag warn">${esc(r.e.offer)}</span></div>`:''}</td>
       <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.up ? eur(r.up.v) + '<br><span class="mute">' + unitLabel(r.up.u) + '</span>' : ''}</td>
-      <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(r.e.date.slice(5).split('-').reverse().join('/'))}</span>` : ''}</td></tr>`).join('')}
+      <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(fdate(r.e.date).slice(0,5))}</span>` : ''}</td></tr>`).join('')}
     </tbody></table>
     <h3>Añadir precio</h3>${priceForm(pid, S.home)}
-    ${hist.length ? `<details style="margin-top:14px"><summary>Historial (${hist.length})</summary><table><tbody>${hist.map(e => `<tr><td>${esc(e.date)}</td><td>${esc(store(e.sid).name)}</td><td class="num">${eur(e.price)}</td><td class="num"><button class="sm ghost" data-act="delPrice" data-id="${esc(e.id)}" data-pid="${esc(pid)}" aria-label="Borrar precio">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}
-    <div class="row" style="margin-top:14px"><button class="pri grow" data-act="addList" data-pid="${esc(pid)}">${S.list.some(i=>i.pid===pid)?'Ya está en la lista ✓':'Añadir a la lista'}</button></div>`);
+    ${hist.length ? `<details style="margin-top:14px"><summary>Historial (${hist.length})</summary><table><tbody>${hist.map(e => `<tr><td>${esc(fdate(e.date))}</td><td>${esc(store(e.sid).name)}</td><td class="num">${eur(e.price)}</td><td class="num"><button class="sm ghost" data-act="delPrice" data-id="${esc(e.id)}" data-pid="${esc(pid)}" aria-label="Borrar precio">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}
+    <div class="row" style="margin-top:14px"><button class="pri grow" data-act="addList" data-pid="${esc(pid)}">${L().some(i=>i.pid===pid)?'Ya está en tu lista ✓':'Añadir a mi lista'}</button></div>`);
 }
 function priceForm(pid, sid) {
   const p = prod(pid);
   return `<form id="priceForm" data-pid="${esc(pid)}">
     <div class="grid2"><div><label for="pStore">Tienda</label><select id="pStore">${storeOpts(sid, true)}</select></div>
     <div><label for="pPrice">Precio (€)</label><input id="pPrice" type="number" step="0.01" min="0" inputmode="decimal" required></div></div>
-    <div class="grid3"><div><label for="pBrand">Marca en esa tienda</label><input id="pBrand" placeholder="Hacendado…" value=""></div>
+    <div class="grid3"><div><label for="pBrand">Marca en esa tienda</label><input id="pBrand" placeholder="Hacendado…"></div>
     <div><label for="pAmt">Cantidad</label><input id="pAmt" type="number" step="any" min="0" value="${esc(p.amount)}"></div>
     <div><label for="pUnit">Unidad</label><select id="pUnit">${UNITS.map(u => `<option${u===p.unit?' selected':''}>${u}</option>`).join('')}</select></div></div>
     <div class="grid2"><div><label for="pDate">Fecha</label><input id="pDate" type="date" value="${today()}"></div>
@@ -257,33 +317,256 @@ function priceForm(pid, sid) {
     <button class="pri" style="margin-top:12px;width:100%">Guardar precio</button></form>`;
 }
 
-/* ---------- Vista: En tienda (registro rápido de precios) ---------- */
+/* ---------- Tickets ---------- */
+const TICKET_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['store', 'store_name', 'date', 'total', 'lines'],
+  properties: {
+    store: {type: 'string', enum: [...DEFAULT_STORES.map(s => s.id), 'otro']},
+    store_name: {type: 'string'},
+    date: {type: 'string', description: 'YYYY-MM-DD o cadena vacía'},
+    total: {type: 'number'},
+    lines: {type: 'array', items: {
+      type: 'object', additionalProperties: false,
+      required: ['raw', 'name', 'brand', 'category', 'qty', 'weighed', 'unit_price', 'total', 'amount', 'unit'],
+      properties: {
+        raw: {type: 'string'}, name: {type: 'string'}, brand: {type: 'string'},
+        category: {type: 'string', enum: CAT_NAMES},
+        qty: {type: 'number'}, weighed: {type: 'boolean'}, unit_price: {type: 'number'}, total: {type: 'number'},
+        amount: {type: 'number'}, unit: {type: 'string', enum: UNITS}
+      }}}
+  }
+};
+const TICKET_PROMPT = `Es un ticket de compra de un supermercado español. Extrae cada línea de producto.
+- raw: el texto tal cual aparece en el ticket.
+- name: nombre GENÉRICO en español, sin marca y sin abreviaturas, con mayúscula inicial (p. ej. "LECHE ENT HACEND 1L" -> "Leche entera").
+- brand: marca si se deduce (Hacendado, Deliplus, Consum, Milbona…), si no "".
+- qty: unidades compradas; si es a granel/pesado, los kg (weighed=true).
+- unit_price: precio de una unidad (o €/kg si weighed). total: importe de la línea.
+- amount y unit: tamaño del envase si se deduce del texto (1 l, 500 g, 6 ud); si no, 1 y "ud". Para pesados: 1 y "kg".
+- Aplica en la línea los descuentos que aparezcan justo debajo de ella (total ya descontado).
+- No incluyas totales, IVA, pagos, bolsas de plástico ni puntos de fidelidad.
+- store: identificador de la cadena ("otro" si no es ninguna de la lista). date: fecha del ticket en formato YYYY-MM-DD.`;
+
+let sdkP = null;
+const loadSDK = () => sdkP ||= import(SDK_URL).then(m => m.default || m.Anthropic);
+async function readTicketAI(block) {
+  const Anthropic = await loadSDK();
+  const client = new Anthropic({apiKey: S.cfg.key, dangerouslyAllowBrowser: true});
+  const model = S.cfg.model || 'claude-opus-5-5';
+  const req = {
+    model, max_tokens: 16000,
+    output_config: {effort: 'medium', format: {type: 'json_schema', schema: TICKET_SCHEMA}},
+    messages: [{role: 'user', content: [block, {type: 'text', text: TICKET_PROMPT}]}]
+  };
+  // Si el modelo rechaza la petición, la API la reintenta con otro modelo (no disponible en Haiku).
+  if (!model.includes('haiku')) { req.betas = ['server-side-fallback-2026-07-01']; req.fallbacks = 'default'; }
+  let r;
+  try { r = await client.beta.messages.create(req); }
+  catch (e) {
+    if (e instanceof Anthropic.AuthenticationError) throw new Error('La clave de API no es válida. Revísala en Ajustes.');
+    if (e instanceof Anthropic.RateLimitError) throw new Error('Demasiadas peticiones seguidas. Espera un minuto.');
+    if (e instanceof Anthropic.APIConnectionError) throw new Error('Sin conexión con el servicio de IA.');
+    if (e instanceof Anthropic.APIError) throw new Error(`Error del servicio de IA (${e.status ?? '?'}).`);
+    throw e;
+  }
+  if (r.stop_reason === 'refusal') throw new Error('La IA no ha podido procesar esta imagen.');
+  if (r.stop_reason === 'max_tokens') throw new Error('El ticket es demasiado largo; prueba por partes.');
+  const t = r.content.find(b => b.type === 'text');
+  if (!t) throw new Error('Respuesta vacía.');
+  return JSON.parse(t.text);
+}
+
+/* Lector gratuito: texto copiado del ticket (con Google Lens / Texto en vivo, o el ticket digital). */
+function parseTicketText(txt) {
+  const T = txt.replace(/\r/g, '');
+  const low = T.toLowerCase();
+  const sid = DEFAULT_STORES.find(s => low.includes(s.id) || low.includes(s.name.toLowerCase()))?.id || 'otro';
+  const dm = T.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
+  const date = dm ? `${dm[3].length === 2 ? '20' + dm[3] : dm[3]}-${dm[2].padStart(2,'0')}-${dm[1].padStart(2,'0')}` : '';
+  const skip = /total|iva|i\.v\.a|tarjeta|efectivo|cambio|entregado|base imp|subtotal|visa|mastercard|importe|n\.?i\.?f|c\.?i\.?f|factura|ticket|gracias|bolsa|puntos|ahorro|cuota|tel[eé]f|www\.|@/i;
+  const lines = []; let total = 0, pending = '';
+  const rows = T.split('\n').map(s => s.trim()).filter(Boolean);
+  const cap = n => n.charAt(0) + n.slice(1).toLowerCase();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (skip.test(r)) { const tm = r.match(/^total[^\d-]*(\d+[.,]\d{2})/i); if (tm) total = num(tm[1]); pending = ''; continue; }
+    // Producto a granel: el nombre va en una línea y el peso en la siguiente ("1,234 kg x 2,59 €/kg  3,20").
+    const w = r.match(/(\d+[.,]\d{1,3})\s*kg\s*[x×*]\s*(\d+[.,]\d{2})[^\d]*?(\d+[.,]\d{2})?\s*$/i);
+    if (w) {
+      const kg = num(w[1]), up = num(w[2]), tot = w[3] ? num(w[3]) : Math.round(kg * up * 100) / 100;
+      if (pending) lines.push({raw: pending + ' ' + r, name: cap(pending), brand: '', category: 'Frutas y verduras', qty: kg, weighed: true, unit_price: up, total: tot, amount: 1, unit: 'kg'});
+      pending = ''; continue;
+    }
+    const m = r.match(/^(?:(\d{1,2})\s+)?(.*?[a-záéíóúñ].*?)\s+(-?\d+[.,]\d{2})\s*[a-z€]?$/i);
+    if (!m) { pending = /[a-záéíóúñ]{3}/i.test(r) && !/\d{2}[\/:]\d{2}/.test(r) ? r : ''; continue; }
+    pending = '';
+    const price = num(m[3]);
+    if (price < 0 && lines.length) { lines[lines.length-1].total += price; continue; }
+    const qty = +(m[1] || 1), name = m[2].replace(/\s{2,}.*$/, '').trim();
+    lines.push({raw: r, name: cap(name), brand: '', category: 'Otros', qty, weighed: false, unit_price: price / qty, total: price, amount: 1, unit: 'ud'});
+  }
+  return {store: sid, store_name: '', date, total: total || lines.reduce((a, l) => a + l.total, 0), lines};
+}
+
+const norm = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+function guessProduct(line, sid) {
+  const a = S.aliases[sid + '|' + norm(line.raw)];
+  if (a && prod(a)) return a;
+  const tw = new Set(norm(line.name).split(' ').filter(w => w.length > 2));
+  let best = null, bs = 0;
+  for (const p of S.products) {
+    const pw = norm(p.name).split(' ').filter(w => w.length > 2);
+    if (!pw.length || !tw.size) continue;
+    const inter = pw.filter(w => tw.has(w)).length, sc = inter / Math.max(pw.length, tw.size);
+    if (sc > bs) { bs = sc; best = p.id; }
+  }
+  return bs >= .5 ? best : '';
+}
+
+let draft = null;
+function reviewTicket(data) {
+  const sid = S.stores.some(s => s.id === data.store) ? data.store : (shopStore || S.home);
+  draft = {sid, date: /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? data.date : today(), total: +data.total || 0,
+    lines: (data.lines || []).filter(l => l.raw || l.name).map(l => ({...l, pid: guessProduct(l, sid)}))};
+  renderReview();
+}
+function renderReview() {
+  const d = draft, opts = `<option value="">— Nuevo producto —</option><option value="-">Ignorar esta línea</option>` +
+    [...S.products].sort((a,b) => a.name.localeCompare(b.name, 'es')).map(p => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(sizeTxt(p))})</option>`).join('');
+  const sum = d.lines.reduce((a, l) => a + (l.pid === '-' ? 0 : +l.total || 0), 0);
+  openDlg(`<div class="hd"><h2>Revisar ticket</h2>${X}</div>
+    <p class="mute" style="margin-top:0">Comprueba cada línea. Lo que relaciones aquí se recuerda para el próximo ticket de esa tienda.</p>
+    <div class="grid2"><div><label for="rStore">Tienda</label><select id="rStore">${storeOpts(d.sid, true)}</select></div>
+    <div><label for="rDate">Fecha</label><input id="rDate" type="date" value="${esc(d.date)}"></div></div>
+    <div id="rLines">${d.lines.map((l, k) => `<div class="rline">
+      <div class="row"><span class="mute grow mono">${esc(l.raw)}</span><b class="num">${eur(l.total)}</b></div>
+      <div class="grid2"><select data-rk="${k}" data-f="pid" aria-label="Producto">${opts.replace(`value="${esc(l.pid)}"`, `value="${esc(l.pid)}" selected`)}</select>
+      <input data-rk="${k}" data-f="name" value="${esc(l.name)}" aria-label="Nombre si es nuevo" ${l.pid ? 'hidden' : ''}></div>
+      <div class="mute">${l.weighed ? `${String(l.qty).replace('.',',')} kg × ${eur(l.unit_price)}/kg` : `${l.qty} × ${eur(l.unit_price)}`}${l.brand ? ' · ' + esc(l.brand) : ''}</div></div>`).join('')}</div>
+    <div class="tl tot"><span>Suma de líneas</span><span class="num">${eur(sum)}</span></div>
+    ${d.total && Math.abs(d.total - sum) > .05 ? `<p class="tag warn">El ticket dice ${eur(d.total)}: revisa si falta o sobra alguna línea.</p>` : ''}
+    <button class="pri" data-act="saveTicket" style="width:100%;margin-top:12px">Guardar ticket y precios</button>`);
+}
+function saveDraft() {
+  const d = draft; if (!d) return;
+  d.sid = $('#rStore').value; d.date = $('#rDate').value || today();
+  const t = {id: uid(), uid: S.cur, sid: d.sid, date: d.date, total: 0, lines: []};
+  for (const l of d.lines) {
+    if (l.pid === '-') continue;
+    let p = prod(l.pid);
+    if (!p) {
+      p = {id: uid(), name: (l.name || l.raw).trim(), brand: l.brand || '', cat: CATS[l.category] ? l.category : 'Otros',
+        amount: l.weighed ? 1 : (+l.amount || 1), unit: l.weighed ? 'kg' : (UNITS.includes(l.unit) ? l.unit : 'ud'), ean: '', img: ''};
+      S.products.push(p);
+    }
+    S.aliases[d.sid + '|' + norm(l.raw)] = p.id;
+    const [pq] = base(p.amount, p.unit);
+    const entry = l.weighed ? {price: +l.unit_price || (l.total / l.qty), amount: 1, unit: 'kg'}
+      : {price: +l.unit_price || (l.total / (l.qty || 1)), amount: p.amount, unit: p.unit};
+    if (entry.price > 0) S.prices.push({id: uid(), pid: p.id, sid: d.sid, ...entry, brand: l.brand || '', ean: '', date: d.date, offer: ''});
+    const q = l.weighed && p.unit !== 'ud' ? (+l.qty || 1) / pq : (+l.qty || 1);
+    t.lines.push({raw: l.raw, pid: p.id, qty: +l.qty || 1, q, w: !!l.weighed, total: +l.total || 0});
+    t.total += +l.total || 0;
+  }
+  t.total = Math.round(t.total * 100) / 100;
+  S.tickets.push(t); draft = null; save();
+  toast(`Ticket guardado: ${t.lines.length} precios de ${store(t.sid).name}`);
+  tab = 'tickets'; render(); ticketDetail(t.id);
+}
+function compareTicket(t) {
+  return activeStores().filter(s => s.id !== t.sid).map(s => {
+    let cost = 0, paid = 0, n = 0;
+    t.lines.forEach(l => { const c = costAt(l.pid, l.q ?? l.qty, s.id); if (c != null) { cost += c; paid += l.total; n++; } });
+    return {s, cost, paid, n, diff: paid - cost};
+  }).filter(r => r.n).sort((a, b) => b.diff / b.paid - a.diff / a.paid);
+}
+function ticketDetail(id) {
+  const t = S.tickets.find(x => x.id === id); if (!t) return;
+  const cmp = compareTicket(t), n = t.lines.length;
+  openDlg(`<div class="hd"><h2>${dot(t.sid)} ${esc(store(t.sid).name)} · ${esc(fdate(t.date))}</h2>${X}</div>
+    ${ticket('Lo que pagaste', '', t.lines.map(l => [`${l.w ? String(l.qty).replace('.', ',') + ' kg' : l.qty + '×'} ${prod(l.pid)?.name || l.raw}`, eur(l.total)]), t.total)}
+    <h3>¿Y en otros súper?</h3>
+    ${cmp.length ? `<p class="mute">Se comparan solo los productos con precio en cada tienda.</p><div class="card">${cmp.map(r => `<div class="item">${dot(r.s.id)}<div class="grow"><b>${esc(r.s.name)}</b><div class="mute">${r.n} de ${n} productos: ${eur(r.cost)} frente a ${eur(r.paid)}</div></div>
+      <span class="tag${r.diff > .005 ? '' : ' warn'}">${r.diff > .005 ? 'Ahorrarías ' + eur(r.diff) : r.diff < -.005 ? eur(-r.diff) + ' más caro' : 'Igual'}</span></div>`).join('')}</div>`
+    : `<div class="empty">Aún no hay precios de otras tiendas para estos productos.</div>`}
+    <div class="row" style="margin-top:12px"><button class="grow" data-act="ticketToList" data-id="${esc(t.id)}">Copiar a mi lista</button><button data-act="delTicket" data-id="${esc(t.id)}">Borrar</button></div>`);
+}
+
+function viewTickets() {
+  const mine = S.tickets.filter(t => t.uid === S.cur).sort((a, b) => b.date.localeCompare(a.date));
+  const months = {};
+  mine.forEach(t => { const m = t.date.slice(0, 7); (months[m] ||= {total: 0, by: {}}); months[m].total += t.total; months[m].by[t.sid] = (months[m].by[t.sid] || 0) + t.total; });
+  const mk = Object.keys(months).sort().slice(-6), max = Math.max(1, ...mk.map(m => months[m].total));
+  const mname = m => new Date(m + '-15').toLocaleDateString('es-ES', {month: 'short', year: '2-digit'});
+  let h = `<h2>${who('Mis tickets', 'Tickets')}</h2>
+    <div class="card"><b>Escanear un ticket</b><p class="mute" style="margin:4px 0 10px">${S.cfg.key ? 'Haz una foto del ticket de papel o sube el ticket digital (PDF o captura de la app de Consum).' : 'Para leer fotos y PDF con IA añade tu clave en <b>Ajustes</b>. Sin clave puedes pegar el texto del ticket.'}</p>
+    <div class="row"><label class="btn pri grow" style="margin:0;display:inline-flex;justify-content:center;align-items:center">Foto o PDF del ticket<input type="file" id="ticketFile" accept="image/*,application/pdf" hidden></label>
+    <button data-act="pasteTicket">Pegar texto</button></div><p class="mute" id="ticketMsg" role="status"></p></div>`;
+  if (mk.length) {
+    h += `<h3>Gasto por mes</h3><div class="card">${mk.map(m => `<div class="bar"><span class="bl">${esc(mname(m))}</span><span class="bt">${Object.entries(months[m].by).map(([sid, v]) => `<i style="width:${(v / max * 100).toFixed(1)}%;background:${esc(store(sid).color)}" title="${esc(store(sid).name)} ${eur(v)}"></i>`).join('')}</span><b class="num">${eur(months[m].total)}</b></div>`).join('')}
+      <p class="mute" style="margin-bottom:0">${[...new Set(mine.map(t => t.sid))].map(sid => `${dot(sid)} ${esc(store(sid).name)}`).join(' · ')}</p></div>`;
+  }
+  h += mine.length ? `<h3>Mis tickets</h3><div class="card">${mine.map(t => `<button class="ghost item tleft" style="width:100%" data-act="openTicket" data-id="${esc(t.id)}">${dot(t.sid)}<span class="grow"><b>${esc(store(t.sid).name)}</b><span class="mute"> · ${esc(fdate(t.date))} · ${t.lines.length} productos</span></span><b class="num">${eur(t.total)}</b></button>`).join('')}</div>`
+    : `<div class="empty">Todavía no has guardado tickets.</div>`;
+  return h;
+}
+async function handleTicketFile(file) {
+  const msg = t => { const m = $('#ticketMsg'); if (m) m.textContent = t; };
+  if (!S.cfg.key) { msg('Añade tu clave de API en Ajustes para leer fotos y PDF, o usa "Pegar texto".'); return; }
+  try {
+    msg('Preparando…');
+    let block;
+    if (file.type === 'application/pdf') {
+      if (file.size > 20e6) throw new Error('El PDF es demasiado grande.');
+      const b64 = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = ko; r.readAsDataURL(file); });
+      block = {type: 'document', source: {type: 'base64', media_type: 'application/pdf', data: b64}};
+    } else {
+      const url = await shrink(file, 2000, .85);
+      block = {type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: url.split(',')[1]}};
+    }
+    msg('Leyendo el ticket con IA… (unos segundos)');
+    const data = await readTicketAI(block);
+    msg('');
+    if (!data.lines?.length) throw new Error('No he encontrado productos en el ticket.');
+    reviewTicket(data);
+  } catch (e) { msg(e.message || 'No se pudo leer el ticket.'); }
+}
+
+/* ---------- Vista: En tienda (registro rápido) ---------- */
 function viewTienda() {
   shopStore = shopStore || S.home || activeStores()[0]?.id || '';
   const recent = S.prices.filter(e => e.sid === shopStore && e.date === today()).slice(-8).reverse();
-  return `<h2>Estoy en el súper</h2><p class="mute">Elige la tienda, escanea cada producto y apunta su precio. Así tus comparaciones se basan en precios reales y recientes.</p>
+  return `<h2>Estoy en el súper</h2><p class="mute">Elige la tienda, escanea cada producto y apunta su precio. Así comparas con precios reales y recientes.</p>
     <div class="card"><label for="shopStore" style="margin-top:0">Tienda</label><select id="shopStore">${storeOpts(shopStore)}</select>
-    <div class="row" style="margin-top:12px"><button class="pri grow" data-act="scanShop">Escanear producto</button><button data-act="searchShop">Buscar en mi catálogo</button></div></div>
+    <div class="row" style="margin-top:12px"><button class="pri grow" data-act="scanShop">Escanear producto</button><button data-act="searchShop">Buscar en el catálogo</button></div></div>
     <h3>Apuntados hoy en ${esc(store(shopStore).name)}</h3>
-    ${recent.length ? `<div class="card">${recent.map(e => `<div class="item"><div class="grow name">${esc(prod(e.pid)?.name || '?')}</div><b class="num">${eur(e.price)}</b></div>`).join('')}</div>` : `<div class="empty">Todavía nada hoy.</div>`}
-    <div class="card"><b>Próximamente:</b> escanear el ticket de compra (foto o ticket digital de Consum) para apuntar todos los precios de golpe.</div>`;
+    ${recent.length ? `<div class="card">${recent.map(e => { const p = prod(e.pid); return `<div class="item">${p ? pimg(p) : ''}<div class="grow name">${esc(p?.name || '?')}</div><b class="num">${eur(e.price)}</b></div>`; }).join('')}</div>` : `<div class="empty">Todavía nada hoy.</div>`}`;
 }
 
 /* ---------- Vista: Ajustes ---------- */
 function viewAjustes() {
   return `<h2>Ajustes</h2>
-    <div class="card"><label for="home" style="margin-top:0">Mi súper habitual (para calcular el ahorro)</label><select id="home">${storeOpts(S.home, true)}</select></div>
-    <h3>Supermercados</h3><div class="card">${S.stores.map(s => `<div class="item"><span class="dot" style="background:${esc(s.color)}"></span><span class="grow">${esc(s.name)}</span>
-      <label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" data-act="storeOn" data-sid="${esc(s.id)}" ${s.on?'checked':''} style="width:22px;min-height:22px"> Comparar</label></div>`).join('')}
-      <form id="addStore" class="row" style="margin-top:10px"><input id="newStore" placeholder="Añadir otro súper (Covirán, Spar…)" class="grow" style="width:auto"><button>Añadir</button></form></div>
-    <h3>Copia de seguridad</h3><div class="card"><p class="mute" style="margin-top:0">Tus datos se guardan solo en este dispositivo. Exporta una copia para no perderlos o para pasarlos a otro móvil.</p>
+    <div class="card"><label for="home" style="margin-top:0">Mi súper habitual (para calcular el ahorro)</label><select id="home">${storeOpts(S.home, true)}</select>
+    <label for="cp">Código postal</label><input id="cp" inputmode="numeric" maxlength="5" value="${esc(S.cfg.cp)}">
+    <p class="mute" style="margin-bottom:0">Se usará para traer los precios de tu zona automáticamente (próxima fase).</p></div>
+    <h3>Personas</h3><div class="card"><p class="mute" style="margin-top:0">Cada persona tiene su lista y sus tickets. El catálogo y los precios son comunes.</p>
+      ${S.users.map(u => `<div class="item"><span class="grow">${esc(u.name)}${u.id === S.cur ? ' <span class="tag">activa</span>' : ''}</span>${S.users.length > 1 ? `<button class="sm" data-act="delUser" data-id="${esc(u.id)}">Borrar</button>` : ''}</div>`).join('')}
+      <form id="addUser" class="row" style="margin-top:10px"><input id="newUser" placeholder="Nombre" class="grow" style="width:auto"><button>Añadir</button></form></div>
+    <h3>Lectura de tickets con IA</h3><div class="card">
+      <p class="mute" style="margin-top:0">Usa Claude, de Anthropic. Crea una clave en console.anthropic.com (con unos pocos euros de saldo da para cientos de tickets). La clave se guarda solo en este dispositivo y solo se envía a Anthropic.</p>
+      <label for="apiKey">Clave de API</label><input id="apiKey" type="password" autocomplete="off" placeholder="sk-ant-…" value="${esc(S.cfg.key)}">
+      <label for="model">Modelo</label><select id="model">${[['claude-opus-5-5','Claude Opus 5.5 · el más preciso (recomendado)'],['claude-sonnet-5-5','Claude Sonnet 5.5 · más barato'],['claude-haiku-5-5','Claude Haiku 5.5 · el más barato, menos preciso']].map(([v,t]) => `<option value="${v}"${S.cfg.model===v?' selected':''}>${t}</option>`).join('')}</select></div>
+    <h3>Supermercados</h3><div class="card">${S.stores.map(s => `<div class="item">${dot(s.id)}<span class="grow">${esc(s.name)}</span>
+      <label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" data-act="storeOn" data-sid="${esc(s.id)}" ${s.on?'checked':''} class="chk"> Comparar</label></div>`).join('')}
+      <form id="addStore" class="row" style="margin-top:10px"><input id="newStore" placeholder="Añadir otro súper" class="grow" style="width:auto"><button>Añadir</button></form></div>
+    <h3>Copia de seguridad</h3><div class="card"><p class="mute" style="margin-top:0">Los datos se guardan en este dispositivo. Exporta una copia para no perderlos o para pasarlos a otro móvil.</p>
       <div class="row"><button data-act="export">Exportar</button><label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label></div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     <h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>
-    <p class="mute">SuperCompara · versión 0.1 (fase 1)</p>`;
+    <p class="mute">SuperCompara · versión 0.2 (fase 2)</p>`;
 }
 
-/* ---------- Escáner ---------- */
+/* ---------- Escáner de códigos ---------- */
 let scanCb = null, stream = null, zx = null, scanning = false;
 function loadZXing() {
   if (window.ZXing) return Promise.resolve(window.ZXing);
@@ -304,14 +587,14 @@ async function scan(cb) {
     } else {
       const Z = await loadZXing(); zx = new Z.BrowserMultiFormatReader();
       $('#scanMsg').textContent = 'Apunta al código de barras.';
-      await zx.decodeFromVideoDevice(null, video, (res) => { if (res) gotCode(res.getText()); });
+      await zx.decodeFromVideoDevice(null, video, res => { if (res) gotCode(res.getText()); });
     }
   } catch (e) { $('#scanMsg').textContent = 'No se pudo usar la cámara aquí. Usa una foto o escribe el código.'; }
 }
 function stopScan() { scanning = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; if (zx) { try { zx.reset(); } catch (e) {} zx = null; } }
 function gotCode(code) {
   code = String(code).replace(/\D/g, ''); if (!code) return;
-  stopScan(); $('#scanDlg').close(); if (navigator.vibrate) try { navigator.vibrate(80); } catch (e) {}
+  stopScan(); $('#scanDlg').close(); try { navigator.vibrate && navigator.vibrate(80); } catch (e) {}
   const cb = scanCb; scanCb = null; cb && cb(code);
 }
 async function decodeImage(file) {
@@ -327,113 +610,128 @@ async function decodeImage(file) {
   } catch (e) { $('#scanMsg').textContent = 'No encontré un código en la foto. Prueba más cerca y con luz, o escríbelo.'; }
 }
 
-/* Busca datos del producto en Open Food Facts (base de datos abierta) */
+/* Datos y foto del producto desde Open Food Facts (base de datos abierta) */
 async function offLookup(ean) {
   try {
-    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(ean)}.json?fields=product_name_es,product_name,brands,quantity,image_front_small_url,categories_tags`);
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(ean)}.json?fields=product_name_es,product_name,brands,quantity,image_front_small_url,image_front_url`);
     const j = await r.json(); if (j.status !== 1) return null;
     const p = j.product, m = String(p.quantity || '').toLowerCase().replace(',', '.').match(/([\d.]+)\s*(kg|g|ml|cl|l|ud)?/);
     let amount = 1, unit = 'ud';
     if (m) { amount = +m[1]; unit = m[2] || 'ud'; if (unit === 'cl') { amount *= 10; unit = 'ml'; } }
-    return {name: p.product_name_es || p.product_name || '', brand: (p.brands || '').split(',')[0].trim(), amount, unit, img: p.image_front_small_url || ''};
+    return {name: p.product_name_es || p.product_name || '', brand: (p.brands || '').split(',')[0].trim(), amount, unit, img: p.image_front_small_url || p.image_front_url || ''};
   } catch (e) { return null; }
 }
 const findByEan = ean => S.products.find(p => p.ean === ean) || prod(S.prices.find(e => e.ean === ean)?.pid);
-
+let afterSave = null;
+function fillFromOff(d, onlyEmpty) {
+  if (!$('#fName').value || !onlyEmpty) $('#fName').value = $('#fName').value || d.name;
+  if (!$('#fBrand').value) $('#fBrand').value = d.brand;
+  $('#fAmt').value = d.amount; $('#fUnit').value = UNITS.includes(d.unit) ? d.unit : 'ud';
+  if (d.img && !$('#fImg').value) { $('#fImg').value = d.img; $('#fPrev').innerHTML = `<img class="pic big" src="${esc(d.img)}" alt="">`; }
+}
 async function newProductFromEan(ean, after) {
   openDlg(prodForm({id:'', name:'', brand:'', cat:'Despensa', amount:1, unit:'ud', ean, img:''}));
   afterSave = after;
-  $('#offMsg').textContent = 'Buscando el producto en Open Food Facts…';
+  $('#offMsg').textContent = 'Buscando el producto y su foto en Open Food Facts…';
   const d = await offLookup(ean);
   if (!$('#prodForm')) return;
-  if (d) {
-    if (!$('#fName').value) $('#fName').value = d.name;
-    $('#fBrand').value = d.brand; $('#fAmt').value = d.amount; $('#fUnit').value = UNITS.includes(d.unit) ? d.unit : 'ud'; $('#fImg').value = d.img;
-    $('#offMsg').textContent = 'Datos encontrados. Revisa el nombre: mejor genérico ("Leche entera") para comparar entre marcas.';
-  } else $('#offMsg').textContent = 'No lo encontré en Open Food Facts. Rellénalo a mano.';
-}
-let afterSave = null;
-
-function handleEan(ean, ctx) {
-  const p = findByEan(ean);
-  if (ctx === 'shop') {
-    if (p) return shopPrice(p.id, ean);
-    return newProductFromEan(ean, pid => shopPrice(pid, ean));
-  }
-  if (p) return prodDetail(p.id);
-  newProductFromEan(ean);
-}
-function shopPrice(pid, ean) {
-  const p = prod(pid);
-  openDlg(`<div class="hd"><h2>${esc(p.name)}</h2><button class="ghost" data-act="close" aria-label="Cerrar">✕</button></div>
-    <p class="mute" style="margin-top:0">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))} · ${esc(store(shopStore).name)}</p>${priceForm(pid, shopStore)}`);
-  $('#priceForm').dataset.ean = ean || '';
-  $('#priceForm').dataset.shop = '1';
-  if (p.brand) $('#pBrand').value = p.brand;
-  setTimeout(() => $('#pPrice')?.focus(), 50);
-}
-
-/* ---------- Eventos ---------- */
-function addToList(pid, qty = 1) {
-  const it = S.list.find(i => i.pid === pid);
-  if (it) it.qty += qty; else S.list.push({pid, qty, done:false});
-  save(); toast('Añadido a la lista');
-}
-document.addEventListener('click', e => {
-  const b = e.target.closest('[data-act]'); if (!b) { const t = e.target.closest('nav.tabs button'); if (t) { tab = t.dataset.tab; render(); scrollTo(0,0); } return; }
-  const a = b.dataset.act, pid = b.dataset.pid;
-  if (a === 'close') return closeDlg();
-  if (a === 'toggle') { const it = S.list.find(i => i.pid === pid); it.done = b.checked; save(); return render(); }
-  if (a === 'qty') { const it = S.list.find(i => i.pid === pid); it.qty = Math.max(0, it.qty + +b.dataset.d); if (!it.qty) S.list = S.list.filter(i => i !== it); save(); return render(); }
-  if (a === 'clearDone') { S.list = S.list.filter(i => !i.done); save(); return render(); }
-  if (a === 'clearList') { if (b.dataset.sure) { S.list = []; save(); return render(); } b.dataset.sure = 1; b.textContent = '¿Seguro? Pulsa otra vez'; return; }
-  if (a === 'cat') { catFilter = b.dataset.c; return render(); }
-  if (a === 'newProd') { afterSave = null; return openDlg(prodForm()); }
-  if (a === 'openProd') return prodDetail(pid);
-  if (a === 'editProd') { afterSave = null; return openDlg(prodForm(prod(pid))); }
-  if (a === 'addList') { if (!S.list.some(i => i.pid === pid)) addToList(pid); if ($('#dlg').open) prodDetail(pid); return render(); }
-  if (a === 'delProd') {
-    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Borrar? Pulsa otra vez'; return; }
-    S.products = S.products.filter(p => p.id !== pid); S.prices = S.prices.filter(x => x.pid !== pid); S.list = S.list.filter(i => i.pid !== pid);
-    save(); closeDlg(); toast('Producto borrado'); return render();
-  }
-  if (a === 'delPrice') { S.prices = S.prices.filter(x => x.id !== b.dataset.id); save(); prodDetail(pid); return render(); }
-  if (a === 'scanFind') return scan(code => handleEan(code, 'find'));
-  if (a === 'scanForm') return scan(code => { $('#fEan').value = code; lookupInForm(code); });
-  if (a === 'scanShop') return scan(code => handleEan(code, 'shop'));
-  if (a === 'searchShop') {
-    return openDlg(`<div class="hd"><h2>Elegir producto</h2><button class="ghost" data-act="close" aria-label="Cerrar">✕</button></div>
-      <input id="shopQ" type="search" placeholder="Buscar…"><div id="shopRes" class="card" style="margin-top:10px">${shopResults('')}</div>`);
-  }
-  if (a === 'pickShop') return shopPrice(pid);
-  if (a === 'export') {
-    const txt = JSON.stringify(S, null, 1), box = $('#exportBox');
-    box.hidden = false; box.value = txt;
-    try { const u = URL.createObjectURL(new Blob([txt], {type:'application/json'})); const l = document.createElement('a'); l.href = u; l.download = `supercompara-${today()}.json`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 1000); } catch (er) {}
-    try { navigator.clipboard.writeText(txt).then(() => toast('Copia descargada y copiada al portapapeles'), () => toast('Copia lista abajo')); } catch (er) {}
-    return;
-  }
-  if (a === 'clearSample') { S = {v:1, sample:false, stores:S.stores, home:S.home, products:[], prices:[], list:[]}; save(); toast('Datos de ejemplo borrados'); return render(); }
-  if (a === 'resetAll') {
-    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Borrar TODO? Pulsa otra vez'; return; }
-    S = {v:1, sample:false, stores:DEFAULT_STORES.map(s => ({...s})), home:'consum', products:[], prices:[], list:[]}; save(); toast('Todo borrado'); return render();
-  }
-});
-function shopResults(q) {
-  q = q.toLowerCase();
-  const r = S.products.filter(p => !q || p.name.toLowerCase().includes(q) || p.brand.toLowerCase().includes(q)).slice(0, 40);
-  return r.length ? r.map(p => `<button class="ghost item" style="width:100%;text-align:left" data-act="pickShop" data-pid="${esc(p.id)}"><span class="grow name">${esc(p.name)}</span><span class="mute">${esc(sizeTxt(p))}</span></button>`).join('') : '<p class="empty">Sin resultados</p>';
+  if (d) { fillFromOff(d, true); $('#offMsg').textContent = 'Datos encontrados. Mejor un nombre genérico ("Leche entera") para comparar entre marcas.'; }
+  else $('#offMsg').textContent = 'No lo encontré en Open Food Facts. Rellénalo a mano y hazle una foto.';
 }
 async function lookupInForm(code) {
   const ex = findByEan(code), f = $('#prodForm');
   if (ex && ex.id !== f.dataset.pid) { $('#offMsg').innerHTML = `Ya tienes este código en <b>${esc(ex.name)}</b>.`; return; }
   $('#offMsg').textContent = 'Buscando…';
   const d = await offLookup(code);
+  if (!$('#prodForm')) return;
   if (!d) { $('#offMsg').textContent = 'No encontrado en Open Food Facts.'; return; }
-  if (!$('#fName').value) $('#fName').value = d.name;
-  if (!$('#fBrand').value) $('#fBrand').value = d.brand;
-  $('#fAmt').value = d.amount; $('#fUnit').value = UNITS.includes(d.unit) ? d.unit : 'ud'; $('#fImg').value = d.img;
-  $('#offMsg').textContent = 'Datos completados desde Open Food Facts.';
+  fillFromOff(d, true); $('#offMsg').textContent = 'Datos completados desde Open Food Facts.';
+}
+function handleEan(ean, ctx) {
+  const p = findByEan(ean);
+  if (ctx === 'shop') return p ? shopPrice(p.id, ean) : newProductFromEan(ean, pid => shopPrice(pid, ean));
+  if (p) return prodDetail(p.id);
+  newProductFromEan(ean);
+}
+function shopPrice(pid, ean) {
+  const p = prod(pid);
+  openDlg(`<div class="hd"><h2>${esc(p.name)}</h2>${X}</div>
+    <div class="row" style="margin-bottom:6px">${pimg(p)}<p class="mute grow" style="margin:0">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))} · ${esc(store(shopStore).name)}</p></div>${priceForm(pid, shopStore)}`);
+  const f = $('#priceForm'); f.dataset.ean = ean || ''; f.dataset.shop = '1';
+  if (p.brand) $('#pBrand').value = p.brand;
+  setTimeout(() => $('#pPrice')?.focus(), 50);
+}
+function userDlg() {
+  openDlg(`<div class="hd"><h2>¿Quién eres?</h2>${X}</div><p class="mute" style="margin-top:0">Cada persona tiene su propia lista y sus tickets.</p>
+    <div class="card">${S.users.map(u => `<button class="ghost item tleft" style="width:100%" data-act="pickUser" data-id="${esc(u.id)}"><span class="avatar">${esc(u.name.charAt(0).toUpperCase())}</span><span class="grow name">${esc(u.name)}</span>${u.id === S.cur ? '<span class="tag">activa</span>' : ''}</button>`).join('')}</div>
+    <form id="addUser" class="row"><input id="newUser" placeholder="Añadir persona" class="grow" style="width:auto"><button>Añadir</button></form>`);
+}
+
+/* ---------- Eventos ---------- */
+function addToList(pid, qty = 1) {
+  const it = L().find(i => i.pid === pid);
+  if (it) it.qty += qty; else L().push({pid, qty, done:false});
+  save(); toast(`Añadido a la lista de ${me().name}`);
+}
+function confirmTwice(b, txt) { if (b.dataset.sure) return true; b.dataset.sure = 1; b.textContent = txt; return false; }
+document.addEventListener('click', e => {
+  const t = e.target.closest('nav.tabs button');
+  if (t) { tab = t.dataset.tab; render(); scrollTo(0, 0); return; }
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const a = b.dataset.act, pid = b.dataset.pid, id = b.dataset.id;
+  if (a === 'close') return closeDlg();
+  if (a === 'user') return userDlg();
+  if (a === 'pickUser') { S.cur = id; save(); closeDlg(); render(); return toast(`Hola, ${me().name}`); }
+  if (a === 'toggle') { const it = L().find(i => i.pid === pid); it.done = b.checked; save(); return render(); }
+  if (a === 'qty') { const it = L().find(i => i.pid === pid); it.qty = Math.max(0, it.qty + +b.dataset.d); if (!it.qty) S.lists[S.cur] = L().filter(i => i !== it); save(); return render(); }
+  if (a === 'clearDone') { S.lists[S.cur] = L().filter(i => !i.done); save(); return render(); }
+  if (a === 'clearList') { if (!confirmTwice(b, '¿Seguro? Pulsa otra vez')) return; S.lists[S.cur] = []; save(); return render(); }
+  if (a === 'cat') { catFilter = b.dataset.c; return render(); }
+  if (a === 'newProd') { afterSave = null; return openDlg(prodForm()); }
+  if (a === 'openProd') return prodDetail(pid);
+  if (a === 'editProd') { afterSave = null; return openDlg(prodForm(prod(pid))); }
+  if (a === 'noPhoto') { $('#fImg').value = ''; $('#fPrev').innerHTML = `<span class="pic big ph">${catArt($('#fCat').value)}</span>`; return; }
+  if (a === 'addList') { if (!L().some(i => i.pid === pid)) addToList(pid); if ($('#dlg').open) prodDetail(pid); return render(); }
+  if (a === 'delProd') {
+    if (!confirmTwice(b, '¿Borrar? Pulsa otra vez')) return;
+    S.products = S.products.filter(p => p.id !== pid); S.prices = S.prices.filter(x => x.pid !== pid);
+    for (const k in S.lists) S.lists[k] = S.lists[k].filter(i => i.pid !== pid);
+    save(); closeDlg(); toast('Producto borrado'); return render();
+  }
+  if (a === 'delPrice') { S.prices = S.prices.filter(x => x.id !== id); save(); prodDetail(pid); return render(); }
+  if (a === 'scanFind') return scan(code => handleEan(code, 'find'));
+  if (a === 'scanForm') return scan(code => { $('#fEan').value = code; lookupInForm(code); });
+  if (a === 'scanShop') return scan(code => handleEan(code, 'shop'));
+  if (a === 'searchShop') return openDlg(`<div class="hd"><h2>Elegir producto</h2>${X}</div><input id="shopQ" type="search" placeholder="Buscar…"><div id="shopRes" class="card" style="margin-top:10px">${shopResults('')}</div>`);
+  if (a === 'pickShop') return shopPrice(pid);
+  if (a === 'pasteTicket') return openDlg(`<div class="hd"><h2>Pegar texto del ticket</h2>${X}</div>
+    <p class="mute" style="margin-top:0">Gratis y sin clave. En Android usa <b>Google Lens</b> sobre la foto del ticket y pulsa "Copiar texto"; en iPhone, mantén pulsado el texto de la foto. También sirve el texto del ticket digital.</p>
+    <textarea id="ticketText" placeholder="LECHE ENTERA 1L      0,99&#10;2 HUEVOS L 12U      5,90&#10;PLATANO&#10;1,234 kg x 2,59 €/kg 3,20"></textarea>
+    <button class="pri" data-act="parseText" style="width:100%;margin-top:10px">Leer ticket</button>`);
+  if (a === 'parseText') { const d = parseTicketText($('#ticketText').value); if (!d.lines.length) return toast('No encontré líneas con precio'); return reviewTicket(d); }
+  if (a === 'saveTicket') return saveDraft();
+  if (a === 'openTicket') return ticketDetail(id);
+  if (a === 'ticketToList') { const t = S.tickets.find(x => x.id === id); t.lines.forEach(l => { if (prod(l.pid) && !L().some(i => i.pid === l.pid)) L().push({pid: l.pid, qty: Math.max(1, Math.round(l.qty)), done: false}); }); save(); closeDlg(); tab = 'lista'; render(); return toast('Ticket copiado a tu lista'); }
+  if (a === 'delTicket') { if (!confirmTwice(b, '¿Borrar ticket? Pulsa otra vez')) return; S.tickets = S.tickets.filter(x => x.id !== id); save(); closeDlg(); return render(); }
+  if (a === 'delUser') {
+    if (!confirmTwice(b, '¿Seguro?')) return;
+    S.users = S.users.filter(u => u.id !== id); delete S.lists[id]; S.tickets = S.tickets.filter(t => t.uid !== id);
+    if (S.cur === id) S.cur = S.users[0].id; save(); return render();
+  }
+  if (a === 'export') {
+    const txt = JSON.stringify({...S, cfg: {...S.cfg, key: ''}}), box = $('#exportBox');
+    box.hidden = false; box.value = txt;
+    try { const u = URL.createObjectURL(new Blob([txt], {type:'application/json'})); const l = document.createElement('a'); l.href = u; l.download = `supercompara-${today()}.json`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 1000); } catch (er) {}
+    try { navigator.clipboard.writeText(txt).then(() => toast('Copia descargada y copiada'), () => toast('Copia lista abajo')); } catch (er) {}
+    return;
+  }
+  if (a === 'clearSample') { const k = blank(); S = {...k, stores: S.stores, home: S.home, users: S.users, cur: S.cur, lists: Object.fromEntries(S.users.map(u => [u.id, []])), cfg: S.cfg}; save(); toast('Datos de ejemplo borrados'); return render(); }
+  if (a === 'resetAll') { if (!confirmTwice(b, '¿Borrar TODO? Pulsa otra vez')) return; S = blank(); save(); toast('Todo borrado'); return render(); }
+});
+function shopResults(q) {
+  q = q.toLowerCase();
+  const r = S.products.filter(p => !q || p.name.toLowerCase().includes(q) || p.brand.toLowerCase().includes(q)).slice(0, 40);
+  return r.length ? r.map(p => `<button class="ghost item tleft" style="width:100%" data-act="pickShop" data-pid="${esc(p.id)}">${pimg(p)}<span class="grow name">${esc(p.name)}</span><span class="mute">${esc(sizeTxt(p))}</span></button>`).join('') : '<p class="empty">Sin resultados</p>';
 }
 
 document.addEventListener('submit', e => {
@@ -443,7 +741,7 @@ document.addEventListener('submit', e => {
     const name = $('#addListName').value.trim(), qty = Math.max(1, +$('#addListQty').value || 1);
     if (!name) return;
     let p = S.products.find(x => x.name.toLowerCase() === name.toLowerCase());
-    if (!p) { p = {id: uid(), name, brand:'', cat:'Otros', amount:1, unit:'ud', ean:'', img:''}; S.products.push(p); toast('Producto nuevo creado: añade sus precios'); }
+    if (!p) { p = {id: uid(), name, brand:'', cat:'Otros', amount:1, unit:'ud', ean:'', img:''}; S.products.push(p); }
     addToList(p.id, qty); return render();
   }
   if (f.id === 'prodForm') {
@@ -456,7 +754,7 @@ document.addEventListener('submit', e => {
     return cb ? cb(pid) : prodDetail(pid);
   }
   if (f.id === 'priceForm') {
-    const price = +String($('#pPrice').value).replace(',', '.');
+    const price = num($('#pPrice').value);
     if (!(price > 0)) return;
     const pid = f.dataset.pid, sid = $('#pStore').value;
     S.prices.push({id: uid(), pid, sid, price, amount: +$('#pAmt').value || 1, unit: $('#pUnit').value, brand: $('#pBrand').value.trim(), ean: f.dataset.ean || '', date: $('#pDate').value || today(), offer: $('#pOffer').value.trim()});
@@ -468,16 +766,37 @@ document.addEventListener('submit', e => {
     const name = $('#newStore').value.trim(); if (!name) return;
     S.stores.push({id: uid(), name, color: `hsl(${Math.floor(Math.random()*360)} 60% 45%)`, on: true}); save(); return render();
   }
+  if (f.id === 'addUser') {
+    const name = $('#newUser').value.trim(); if (!name) return;
+    const u = {id: uid(), name}; S.users.push(u); S.lists[u.id] = []; S.cur = u.id; save();
+    if ($('#dlg').open) closeDlg(); render(); return toast(`Persona añadida: ${name}`);
+  }
 });
-document.addEventListener('change', e => {
+document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'home') { S.home = t.value; save(); toast('Súper habitual guardado'); }
+  if (t.id === 'cp') { S.cfg.cp = t.value.replace(/\D/g, '').slice(0, 5); save(); }
+  if (t.id === 'apiKey') { S.cfg.key = t.value.trim(); save(); toast(S.cfg.key ? 'Clave guardada' : 'Clave borrada'); }
+  if (t.id === 'model') { S.cfg.model = t.value; save(); }
   if (t.id === 'shopStore') { shopStore = t.value; render(); }
   if (t.dataset.act === 'storeOn') { store(t.dataset.sid).on = t.checked; save(); render(); }
   if (t.id === 'scanFile' && t.files[0]) decodeImage(t.files[0]);
+  if (t.id === 'ticketFile' && t.files[0]) { handleTicketFile(t.files[0]); t.value = ''; }
   if (t.id === 'fEan' && t.value.length >= 8) lookupInForm(t.value.replace(/\D/g, ''));
+  if (t.id === 'fCat' && !$('#fImg').value) $('#fPrev').innerHTML = `<span class="pic big ph">${catArt(t.value)}</span>`;
+  if (t.id === 'fPhoto' && t.files[0]) {
+    try { const url = await shrink(t.files[0], 320, .78); $('#fImg').value = url; $('#fPrev').innerHTML = `<img class="pic big" src="${url}" alt="">`; }
+    catch (er) { toast('No pude leer esa imagen'); }
+  }
+  if (t.dataset.rk != null && draft) {
+    const l = draft.lines[+t.dataset.rk];
+    l[t.dataset.f] = t.value;
+    if (t.dataset.f === 'pid') { const n = t.parentElement.querySelector('[data-f=name]'); if (n) n.hidden = !!t.value; }
+  }
+  if (t.id === 'rStore' && draft) draft.sid = t.value;
+  if (t.id === 'rDate' && draft) draft.date = t.value;
   if (t.id === 'importFile' && t.files[0]) {
-    t.files[0].text().then(txt => { const d = JSON.parse(txt); if (d.v !== 1 || !Array.isArray(d.products)) throw 0; S = d; save(); render(); toast('Datos importados'); })
+    t.files[0].text().then(txt => { const d = JSON.parse(txt); if (!(d.v === 1 || d.v === 2) || !Array.isArray(d.products)) throw 0; const key = S.cfg.key; S = migrate(d); S.cfg.key = S.cfg.key || key; save(); render(); toast('Datos importados'); })
       .catch(() => toast('Ese archivo no es una copia válida'));
   }
 });
