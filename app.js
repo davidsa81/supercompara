@@ -231,7 +231,7 @@ function optimize() {
 }
 
 /* ---------- UI helpers ---------- */
-let tab = 'lista', catFilter = '', query = '', shopStore = '';
+let tab = 'inicio', catFilter = '', query = '', shopStore = '';
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2600); }
 function openDlg(html) { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); $('#dlgBody').scrollTop = 0; }
 function closeDlg() { $('#dlg').close(); }
@@ -248,7 +248,7 @@ function render() {
   const v = $('#view');
   if (booting) { v.innerHTML = '<p class="empty">Cargando tus datos…</p>'; return; }
   if (needLogin()) { v.innerHTML = viewLogin(); return; }
-  v.innerHTML = {lista: viewLista, productos: viewProductos, tickets: viewTickets, tienda: viewTienda, ajustes: viewAjustes}[tab]();
+  v.innerHTML = {inicio: viewInicio, lista: viewLista, productos: viewProductos, tickets: viewTickets, tienda: viewTienda, ajustes: viewAjustes}[tab]();
 }
 const sampleBanner = () => S.sample ? `<div class="banner">Estás viendo <b>datos de ejemplo con precios inventados</b>. Bórralos en <b>Ajustes</b> cuando empieces con los tuyos.</div>` : '';
 
@@ -844,6 +844,154 @@ function ticketDetail(id) {
     <div class="row" style="margin-top:12px"><button class="grow" data-act="ticketToList" data-id="${esc(t.id)}">Copiar a mi lista</button><button data-act="delTicket" data-id="${esc(t.id)}">Borrar</button></div>`);
 }
 
+/* ---------- Vista: Inicio (panel de gasto del usuario) ---------- */
+let dashRange = '3m';
+const DASH_RANGES = {mes: 'Este mes', '3m': '3 meses', '6m': '6 meses', '12m': '12 meses'};
+const addMonths = (d, n) => { const x = new Date(d); const day = x.getDate(); x.setDate(1); x.setMonth(x.getMonth() + n); x.setDate(Math.min(day, new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate())); return x; };
+const pct = (a, b) => b > 0 ? (a - b) / b * 100 : null;
+const pctTxt = v => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toLocaleString('es-ES', {maximumFractionDigits: 0})} %`;
+const mLabel = (m, long) => new Date(m + '-15').toLocaleDateString('es-ES', long ? {month: 'long', year: 'numeric'} : {month: 'short'}).replace('.', '');
+// Periodo elegido y el anterior de la misma duración: [desde, hasta] en 'aaaa-mm-dd'.
+function dashPeriod() {
+  const now = new Date(), to = ymd(now);
+  if (dashRange === 'mes') {
+    const from = new Date(now.getFullYear(), now.getMonth(), 1), pf = addMonths(from, -1), pt = addMonths(now, -1);
+    return {from: ymd(from), to, pFrom: ymd(pf), pTo: ymd(pt), prevTxt: 'mismos días del mes pasado'};
+  }
+  const n = parseInt(dashRange), from = addMonths(now, -n);
+  return {from: ymd(new Date(+from + 864e5)), to, pFrom: ymd(new Date(+addMonths(from, -n) + 864e5)), pTo: ymd(from), prevTxt: `los ${n} meses anteriores`};
+}
+// Totales de un conjunto de tickets: por tienda, por categoría y por producto.
+function dashStats(ts) {
+  const st = {total: 0, n: ts.length, byStore: {}, byCat: {}, byProd: {}, lines: 0};
+  for (const t of ts) {
+    st.total += t.total; st.byStore[t.sid] = (st.byStore[t.sid] || 0) + t.total;
+    for (const l of t.lines) {
+      const p = prod(l.pid), cat = p?.cat || 'Otros', v = +l.total || 0;
+      st.byCat[cat] = (st.byCat[cat] || 0) + v; st.lines++;
+      if (!p) continue;
+      const r = st.byProd[p.id] ||= {pid: p.id, spent: 0, times: 0, q: 0, sids: {}};
+      r.spent += v; r.times++; r.q += +(l.q ?? l.qty) || 0; r.sids[t.sid] = (r.sids[t.sid] || 0) + 1;
+    }
+  }
+  return st;
+}
+// Lo que habría costado lo mismo en cada tienda (solo productos con precio en las dos).
+function dashAlt(ts) {
+  return activeStores().map(s => {
+    let paid = 0, cost = 0, n = 0;
+    for (const t of ts) if (t.sid !== s.id) for (const l of t.lines) {
+      const c = costAt(l.pid, l.q ?? l.qty, s.id);
+      if (c != null && l.total > 0) { cost += c; paid += l.total; n++; }
+    }
+    return {s, paid, cost, n, diff: paid - cost};
+  }).filter(r => r.n >= 3).sort((a, b) => b.diff - a.diff);
+}
+// Cambios de precio en tus tiendas: primer precio del periodo frente al último.
+function dashPriceMoves(st, from) {
+  const out = [];
+  for (const r of Object.values(st.byProd)) {
+    const p = prod(r.pid);
+    const sid = Object.entries(r.sids).sort((a, b) => b[1] - a[1])[0][0];
+    const hist = S.prices.filter(e => e.pid === r.pid && e.sid === sid).sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+    if (hist.length < 2) continue;
+    const old = [...hist].reverse().find(e => e.date <= from) || hist[0], now = hist[hist.length - 1];
+    if (old === now) continue;
+    const a = cmpPrice(p, old).v, b = cmpPrice(p, now).v, ch = pct(b, a);
+    if (ch != null && Math.abs(ch) >= 1 && cmpPrice(p, old).lab === cmpPrice(p, now).lab) out.push({p, sid, a, b, ch, lab: cmpPrice(p, now).lab});
+  }
+  return out.sort((x, y) => Math.abs(y.ch) - Math.abs(x.ch));
+}
+const tile = (lab, val, sub, cls = '') => `<div class="kpi ${cls}"><div class="mute">${lab}</div><div class="kv num">${val}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</div>`;
+const hbar = (label, v, max, color, right, tip) => `<div class="hb" data-tip="${esc(tip || '')}"><div class="hl">${label}</div><div class="ht"><i style="width:${Math.max(1.5, v / max * 100).toFixed(1)}%;background:${color}"></i></div><b class="num">${right}</b></div>`;
+function monthChart(mine) {
+  const now = new Date(), months = [];
+  for (let i = 11; i >= 0; i--) months.push(ymd(addMonths(new Date(now.getFullYear(), now.getMonth(), 1), -i)).slice(0, 7));
+  const tot = Object.fromEntries(months.map(m => [m, {v: 0, by: {}, n: 0}]));
+  for (const t of mine) { const r = tot[t.date.slice(0, 7)]; if (r) { r.v += t.total; r.n++; r.by[t.sid] = (r.by[t.sid] || 0) + t.total; } }
+  const first = months.findIndex(m => tot[m].n), shown = months.slice(Math.min(Math.max(0, first), 6));
+  const vals = shown.map(m => tot[m].v), max = Math.max(...vals);
+  if (!(max > 0)) return '';
+  const step = [10, 20, 25, 50, 100, 200, 250, 500, 1000].find(s => max / s <= 4) || 1000, top = Math.ceil(max / step) * step;
+  const W = 320, H = 150, L = 34, B = 20, T = 8, bw = (W - L) / shown.length, avg = vals.reduce((a, b) => a + b, 0) / vals.filter(v => v > 0).length;
+  const y = v => T + (H - T - B) * (1 - v / top);
+  let g = '';
+  for (let v = 0; v <= top; v += step) g += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="gl"/><text x="${L - 4}" y="${y(v) + 3}" class="ax" text-anchor="end">${v}</text>`;
+  const cur = ymd(now).slice(0, 7);
+  const bars = shown.map((m, i) => {
+    const r = tot[m], x = L + i * bw, w = Math.min(26, bw - 6), cx = x + bw / 2, h = H - B - y(r.v);
+    const tip = `${mLabel(m, true)}: ${eur(r.v)} · ${r.n} ticket${r.n === 1 ? '' : 's'}` + Object.entries(r.by).sort((a, b) => b[1] - a[1]).map(([s, v]) => `\n${store(s).name}: ${eur(v)}`).join('');
+    return `<g data-tip="${esc(tip)}"><rect x="${x}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>
+      ${r.v > 0 ? `<path d="M${cx - w / 2},${H - B}v${-(h - 4)}q0,-4 4,-4h${w - 8}q4,0 4,4v${h - 4}z" class="${m === cur ? 'bc' : 'bm'}"/>` : ''}
+      <text x="${cx}" y="${H - 6}" class="ax" text-anchor="middle">${esc(mLabel(m))}</text></g>`;
+  }).join('');
+  const avgLine = vals.filter(v => v > 0).length > 1 ? `<line x1="${L}" x2="${W}" y1="${y(avg)}" y2="${y(avg)}" class="avg"/>` : '';
+  return `<h3>Gasto por mes</h3><div class="card"><svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Gasto por mes de los últimos ${shown.length} meses">${g}${avgLine}${bars}</svg>
+    <p class="mute legend"><span class="sw bm"></span>Meses anteriores <span class="sw bc"></span>Mes en curso${avgLine ? ` <span class="sw avgk"></span>Media ${eur(avg)}` : ''}</p>
+    <details><summary class="mute">Ver los datos</summary><table><thead><tr><th>Mes</th><th class="num">Tickets</th><th class="num">Gasto</th></tr></thead><tbody>${shown.map(m => `<tr><td>${esc(mLabel(m, true))}</td><td class="num">${tot[m].n}</td><td class="num">${eur(tot[m].v)}</td></tr>`).join('')}</tbody></table></details></div>`;
+}
+function viewInicio() {
+  const mine = S.tickets.filter(t => t.uid === S.cur);
+  let h = sampleBanner() + `<h2>${who('Mi resumen', 'Resumen')}</h2>`;
+  if (!mine.length) return h + `<div class="card empty"><p>Aquí verás <b>cuánto gastas</b>, en qué tiendas y en qué productos, y <b>cuánto podrías ahorrar</b>.</p><p>Empieza escaneando un ticket de la compra.</p><button class="pri" data-act="goTab" data-tab="tickets">Escanear un ticket</button></div>`;
+  const P = dashPeriod();
+  const cur = mine.filter(t => t.date >= P.from && t.date <= P.to), prev = mine.filter(t => t.date >= P.pFrom && t.date <= P.pTo);
+  const st = dashStats(cur), pst = dashStats(prev), ch = pct(st.total, pst.total);
+  h += `<div class="chips" role="group" aria-label="Periodo">${Object.entries(DASH_RANGES).map(([k, v]) => `<button class="chip${k === dashRange ? ' on' : ''}" data-act="dashRange" data-r="${k}" aria-pressed="${k === dashRange}">${v}</button>`).join('')}</div>`;
+  const alt = dashAlt(cur), best = alt[0], save = best && best.diff > 0.5 ? best : null;
+  h += `<div class="kpis">
+    ${tile('Has gastado', eur(st.total), ch == null ? `<span class="mute">sin datos de ${esc(P.prevTxt)}</span>` : `<span class="${ch > 0 ? 'up' : 'down'}">${ch > 0 ? '▲' : '▼'} ${pctTxt(ch)}</span> <span class="mute">frente a ${esc(P.prevTxt)}</span>`, 'wide')}
+    ${tile('Tickets', st.n, st.n ? `<span class="mute">${eur(st.total / st.n)} de media</span>` : '')}
+    ${tile('Podrías ahorrar', save ? eur(save.diff) : '—', save ? `<span class="mute">comprando en ${esc(save.s.name)}</span>` : '<span class="mute">ya compras donde está más barato</span>')}
+  </div>`;
+  h += monthChart(mine);
+  if (!cur.length) return h + `<div class="empty">No hay tickets en este periodo. Prueba con un periodo más largo.</div>`;
+
+  const stores = Object.entries(st.byStore).sort((a, b) => b[1] - a[1]), smax = stores[0][1];
+  h += `<h3>Dónde gastas</h3><div class="card">${stores.map(([sid, v]) => hbar(`${dot(sid)} ${esc(store(sid).name)}`, v, smax, esc(store(sid).color), eur(v), `${store(sid).name}: ${eur(v)} (${pctTxt(v / st.total * 100).replace('+', '')} del total)`)).join('')}</div>`;
+
+  const cats = Object.entries(st.byCat).filter(c => c[1] > 0).sort((a, b) => b[1] - a[1]), cmax = cats[0]?.[1] || 1, ctot = cats.reduce((a, c) => a + c[1], 0);
+  const top = cats.slice(0, 6), rest = cats.slice(6).reduce((a, c) => a + c[1], 0);
+  if (rest > 0) top.push(['Resto', rest]);
+  h += `<h3>En qué gastas</h3><div class="card">${top.map(([c, v]) => hbar(`${CATS[c] ? catArt(c, 20) : ''} ${esc(c)}`, v, cmax, 'var(--s1)', `${eur(v)} <span class="mute">${Math.round(v / ctot * 100)} %</span>`, `${c}: ${eur(v)}`)).join('')}</div>`;
+
+  if (alt.length) {
+    const amax = Math.max(...alt.map(r => Math.abs(r.diff)), 0.01);
+    h += `<h3>¿Y si hubieras comprado en otra tienda?</h3><div class="card"><p class="mute" style="margin-top:0">Lo que compraste en el periodo, con los últimos precios de cada tienda (solo productos que tienen precio en las dos).</p>
+      ${alt.map(r => { const w = Math.abs(r.diff) / amax * 50, sv = r.diff > 0;
+        return `<div class="dv" data-tip="${esc(`${r.s.name}: ${eur(r.cost)} en vez de ${eur(r.paid)} (${r.n} productos)`)}"><div class="hl">${dot(r.s.id)} ${esc(r.s.name)}</div>
+          <div class="dt"><i class="${sv ? 'sv' : 'mc'}" style="width:${Math.max(1, w).toFixed(1)}%;${sv ? 'left:50%' : `right:50%`}"></i></div>
+          <b class="num ${sv ? 'down' : 'up'}">${sv ? 'ahorras ' : 'pagas '}${eur(Math.abs(r.diff))}</b></div>`; }).join('')}
+      <p class="mute legend"><span class="sw sv"></span>Te habría salido más barato <span class="sw mc"></span>Más caro</p></div>`;
+  }
+
+  const prods = Object.values(st.byProd).sort((a, b) => b.spent - a.spent).slice(0, 6);
+  if (prods.length) h += `<h3>Productos en los que más gastas</h3><div class="card">${prods.map(r => {
+    const p = prod(r.pid), b = bestFor(r.pid), mainSid = Object.entries(r.sids).sort((a, c) => c[1] - a[1])[0][0], my = latest(r.pid, mainSid);
+    const gain = b && my && b.s.id !== mainSid ? cmpPrice(p, my).v - cmpPrice(p, b.e).v : 0;
+    return `<button class="ghost item tleft" style="width:100%" data-act="openProd" data-pid="${esc(p.id)}">${pimg(p)}<span class="grow"><span class="name">${esc(p.name)}</span><br><span class="mute">${r.times} ${r.times === 1 ? 'vez' : 'veces'}${gain > 0.005 ? ` · <span class="down">${eur(cmpPrice(p, b.e).v)} en ${esc(b.s.name)}</span>` : b ? ' · ya lo compras al mejor precio' : ''}</span></span><b class="num">${eur(r.spent)}</b></button>`;
+  }).join('')}</div>`;
+
+  const moves = dashPriceMoves(st, P.from), ups = moves.filter(m => m.ch > 0).slice(0, 4), downs = moves.filter(m => m.ch < 0).slice(0, 4);
+  if (ups.length || downs.length) {
+    const mv = m => `<button class="ghost item tleft" style="width:100%" data-act="openProd" data-pid="${esc(m.p.id)}"><span class="grow"><span class="name">${esc(m.p.name)}</span><br><span class="mute">${dot(m.sid)} ${esc(store(m.sid).name)} · ${eur(m.a)} → ${eur(m.b)} ${esc(m.lab)}</span></span><b class="num ${m.ch > 0 ? 'up' : 'down'}">${m.ch > 0 ? '▲' : '▼'} ${pctTxt(m.ch)}</b></button>`;
+    h += `<h3>Precios de lo que compras</h3><div class="opt cols">${ups.length ? `<div class="card"><b>Han subido</b>${ups.map(mv).join('')}</div>` : ''}${downs.length ? `<div class="card"><b>Han bajado</b>${downs.map(mv).join('')}</div>` : ''}</div>`;
+  }
+  return h;
+}
+// Tooltip de los gráficos (ratón y toque).
+function dashTip(e) {
+  const tip = $('#tip'); if (!tip) return;
+  const el = e.target.closest?.('[data-tip]');
+  if (!el || !el.dataset.tip || !el.closest('#view')) { tip.hidden = true; return; }
+  tip.textContent = el.dataset.tip; tip.hidden = false;
+  const r = tip.getBoundingClientRect(), x = Math.min(innerWidth - r.width - 8, Math.max(8, e.clientX - r.width / 2)), y = e.clientY - r.height - 14;
+  tip.style.left = x + 'px'; tip.style.top = (y < 60 ? e.clientY + 18 : y) + 'px';
+}
+document.addEventListener('pointermove', dashTip);
+document.addEventListener('pointerdown', dashTip);
+addEventListener('scroll', () => { const t = $('#tip'); if (t) t.hidden = true; }, {passive: true});
+
 function viewTickets() {
   const mine = S.tickets.filter(t => t.uid === S.cur).sort((a, b) => b.date.localeCompare(a.date));
   const months = {};
@@ -939,7 +1087,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.5.6</p>`;
+    <p class="mute">SuperCompara · versión 0.6.0</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1156,6 +1304,8 @@ document.addEventListener('click', e => {
   if (a === 'cat') { catFilter = b.dataset.c; return render(); }
   if (a === 'newProd') { afterSave = null; return openDlg(prodForm()); }
   if (a === 'openProd') return prodDetail(pid);
+  if (a === 'dashRange') { dashRange = b.dataset.r; return render(); }
+  if (a === 'goTab') { tab = b.dataset.tab; render(); return scrollTo(0, 0); }
   if (a === 'editProd') { afterSave = null; return openDlg(prodForm(prod(pid))); }
   if (a === 'noPhoto') { $('#fImg').value = ''; $('#fPrev').innerHTML = `<span class="pic big ph">${catArt($('#fCat').value)}</span>`; return; }
   if (a === 'addList') { if (!L().some(i => i.pid === pid)) addToList(pid); if ($('#dlg').open) prodDetail(pid); return render(); }

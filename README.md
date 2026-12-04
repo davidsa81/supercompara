@@ -2,11 +2,12 @@
 
 App web instalable (PWA) para comparar precios entre supermercados españoles, optimizar la lista de la compra y analizar tickets.
 
-## Qué hace (versión 0.5)
+## Qué hace (versión 0.6)
 - **Catálogo visual**: cuadrícula con fotos (Open Food Facts o foto propia) e ilustración por categoría si no hay foto.
 - **Código de barras**: cámara, foto o a mano; rellena nombre, marca, tamaño y foto desde Open Food Facts.
 - **Precios por supermercado** con historial y **precio por unidad** (€/kg, €/L, €/ud).
 - **Productos genéricos**: "Leche entera 1 L" agrupa Hacendado, Consum, Milbona… para comparar marcas blancas.
+- **Panel de inicio por persona**: gasto del periodo frente al anterior, gasto por mes, por tienda y por categoría, cuánto te habría costado en otra tienda, productos en los que más gastas y precios que suben o bajan.
 - **Lista optimizada por persona**: mejor tienda única, mejor combinación de 2 tiendas, mínimo absoluto y ahorro frente a tu súper habitual.
 - **Tickets**:
   - Fotos (varias capturas, aunque se solapen) o PDF del ticket leídos con IA en el servidor, con la clave del proveedor que prefieras: OpenAI (ChatGPT), Anthropic (Claude), Google (Gemini), OpenRouter o cualquier servicio compatible con OpenAI.
