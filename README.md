@@ -2,7 +2,7 @@
 
 App web instalable (PWA) para comparar precios entre supermercados españoles, optimizar la lista de la compra y analizar tickets.
 
-## Qué hace (versión 0.4)
+## Qué hace (versión 0.5)
 - **Catálogo visual**: cuadrícula con fotos (Open Food Facts o foto propia) e ilustración por categoría si no hay foto.
 - **Código de barras**: cámara, foto o a mano; rellena nombre, marca, tamaño y foto desde Open Food Facts.
 - **Precios por supermercado** con historial y **precio por unidad** (€/kg, €/L, €/ud).
@@ -15,6 +15,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
   - Comparación "¿y en otros súper?" y gasto por mes.
 - **Cuentas (Supabase)**: cada persona con su cuenta, su lista y sus tickets; el catálogo y los precios se comparten entre todos. Funciona también sin conexión (los cambios se envían al volver la cobertura) y sin cuenta (solo en el dispositivo).
 - **Freemium**: la lectura de tickets con IA se hace en el servidor (la clave nunca está en la app), con un límite gratis al mes y más con Premium.
+- **Precios automáticos**: cada noche se leen los catálogos online de Mercadona (precios de tu código postal), Consum y Dia (unos 20.000 productos). Puedes buscar en ellos y añadir productos con foto y precio, o vincular tus productos para que su precio se actualice solo.
 - **"Estoy en el súper"**: escanear y apuntar precios rápido.
 - Funciona sin conexión; exportar e importar copia de seguridad (JSON).
 
@@ -35,5 +36,5 @@ Guía paso a paso en [`supabase/LEEME.md`](supabase/LEEME.md): tablas y reglas d
 Sin `config.js` configurado, la app funciona en modo local (y la lectura con IA usa una clave propia de OpenAI, Anthropic, Gemini u OpenRouter puesta en Ajustes).
 
 ## Hoja de ruta
-- Fase 3b: precios automáticos de Mercadona, Consum, Carrefour y Dia para el código postal configurado (tarea programada en Supabase).
+- Más tiendas en los precios automáticos (Carrefour bloquea la lectura automática de su web; se probarán otras vías).
 - Fase 4: pagos de Premium (Stripe en la web; Google Play Billing en la app de Play), alertas de bajada de precio, reduflación, ofertas y publicación en Google Play (TWA).

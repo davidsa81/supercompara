@@ -53,6 +53,15 @@ En **Project Settings → API Keys** (o el botón **Connect** de arriba):
 Estas dos son públicas por diseño: van dentro de la app y la seguridad la ponen las reglas del paso 2.
 **Nunca** me pases ni publiques la clave **service_role** ni la **secret** (`sb_secret_…`).
 
+## 7. Precios automáticos (Mercadona, Consum y Dia)
+Cada noche el servidor recorre las tiendas online de Mercadona (precios de tu código postal), Consum y Dia, y actualiza los precios de los productos vinculados. Carrefour bloquea la lectura automática de su web, así que queda fuera por ahora.
+1. **Edge Functions → Deploy a new function → Via Editor**, nombre `sync-prices`, pega [`functions/sync-prices/index.ts`](functions/sync-prices/index.ts) y **Deploy function**.
+2. En los ajustes de `sync-prices` **desactiva "Verify JWT"** (la llama la base de datos con su propia clave secreta).
+3. **SQL Editor**: pega [`precios-automaticos.sql`](precios-automaticos.sql) y **Run** (crea las tablas y programa la tarea nocturna).
+4. Primera vez, a mano: `select public.kick_sync(true);` (unos 5 minutos). Ver cómo va: `select cycle_date, finished_at, jsonb_array_length(queue) as pendiente, info from public.sync_state;`
+
+Opcionales en Secrets: `SYNC_POSTAL_CODE` (por defecto 30510), `SYNC_STORES` (por defecto `mercadona,consum,dia`), `SYNC_EAN_PER_DAY` (por defecto 600).
+
 ## Hacer Premium a alguien (hasta que montemos los pagos)
 **Table Editor → profiles** → en la fila de la persona cambia `plan` a `premium`. Opcional: `premium_until` con la fecha de fin.
 

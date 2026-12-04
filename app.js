@@ -280,6 +280,7 @@ function viewProductos() {
   let h = sampleBanner() + `<h2>Productos</h2>
     <div class="row" style="margin-bottom:10px"><input id="q" type="search" placeholder="Buscar por nombre, marca o código" value="${esc(query)}" class="grow" style="width:auto">
     <button data-act="scanFind">Escanear</button><button class="pri" data-act="newProd">Nuevo</button></div>
+    ${online() ? `<button class="wide" data-act="storeFind" style="width:100%;margin-bottom:10px">🔎 Buscar en Mercadona, Consum y Dia</button>` : ''}
     <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>`;
   if (!list.length) return h + `<div class="empty">No hay productos${q||catFilter?' con ese filtro':''}. Pulsa <b>Nuevo</b> o escanea un código.</div>`;
   const groups = {};
@@ -329,10 +330,82 @@ function prodDetail(pid) {
       <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.up ? eur(r.up.v) + '<br><span class="mute">' + unitLabel(r.up.u) + '</span>' : ''}</td>
       <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(fdate(r.e.date).slice(0,5))}</span>` : ''}</td></tr>`).join('')}
     </tbody></table>
+    ${online() ? autoBlock(pid) : ''}
     <h3>Añadir precio</h3>${priceForm(pid, S.home)}
     ${hist.length ? `<details style="margin-top:14px"><summary>Historial (${hist.length})</summary><table><tbody>${hist.map(e => `<tr><td>${esc(fdate(e.date))}</td><td>${esc(store(e.sid).name)}</td><td class="num">${eur(e.price)}</td><td class="num"><button class="sm ghost" data-act="delPrice" data-id="${esc(e.id)}" data-pid="${esc(pid)}" aria-label="Borrar precio">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}
     <div class="row" style="margin-top:14px"><button class="pri grow" data-act="addList" data-pid="${esc(pid)}">${L().some(i=>i.pid===pid)?'Ya está en tu lista ✓':'Añadir a mi lista'}</button></div>`);
 }
+/* ---------- Precios automáticos (catálogo de las tiendas online, se actualiza cada noche) ---------- */
+const ONLINE_STORES = ['mercadona', 'consum', 'dia'];
+const linkOf = (pid, sid) => (S.links || []).find(l => l.pid === pid && l.sid === sid);
+const validEan = x => /^\d{8,14}$/.test(String(x || ''));
+function autoBlock(pid) {
+  const rows = ONLINE_STORES.filter(sid => S.stores.some(s => s.id === sid)).map(sid => {
+    const l = linkOf(pid, sid);
+    return `<div class="item">${dot(sid)}<span class="grow"><b>${esc(store(sid).name)}</b><div class="mute">${l ? esc(l.label || 'Vinculado') : 'Sin vincular'}</div></span>
+      <button class="sm" data-act="linkStore" data-pid="${esc(pid)}" data-sid="${sid}">${l ? 'Cambiar' : 'Vincular'}</button></div>`;
+  }).join('');
+  return `<h3>Precios automáticos</h3><div class="card"><p class="mute" style="margin-top:0">Vincula el producto con el de cada tienda online y su precio se actualizará solo cada noche.</p>${rows}</div>`;
+}
+let storeCtx = null, storeRes = [], storeSeq = 0, storeTimer = null;
+function storeDlg(ctx) {
+  storeCtx = ctx;
+  const p = ctx.pid ? prod(ctx.pid) : null, l = ctx.pid ? linkOf(ctx.pid, ctx.sid) : null;
+  openDlg(`<div class="hd"><h2>${ctx.pid ? `Vincular con ${esc(store(ctx.sid).name)}` : 'Buscar en los supermercados'}</h2>${X}</div>
+    ${ctx.pid ? '' : '<p class="mute" style="margin-top:0">Catálogo de Mercadona (precios de tu zona), Consum y Dia, actualizado cada noche. Elige un producto para añadirlo con su foto y su precio.</p>'}
+    <input id="storeQ" type="search" placeholder="Leche entera, aceite de oliva…" value="${esc(p ? p.name : '')}" autocomplete="off">
+    ${l ? `<p class="mute">Ahora: <b>${esc(l.label || 'vinculado')}</b> <button class="sm" data-act="unlinkStore" data-pid="${esc(ctx.pid)}" data-sid="${esc(ctx.sid)}">Quitar vínculo</button></p>` : ''}
+    <div id="storeRes" class="card" style="margin-top:10px"></div>`);
+  runStoreSearch();
+  if (!p) setTimeout(() => $('#storeQ')?.focus(), 50);
+}
+const sizeOf = r => `${String(r.amount).replace('.', ',')} ${r.unit === 'l' ? 'L' : r.unit}`;
+const srow = (r, i) => `<button class="ghost item tleft" style="width:100%" data-act="pickStore" data-i="${i}">
+  ${r.img ? `<img class="thumb" src="${esc(r.img)}" alt="" loading="lazy">` : `<span class="thumb ph">${catArt(r.cat, 44)}</span>`}
+  <span class="grow"><span class="name">${esc(r.name)}</span><div class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</div>
+  ${r.offer ? `<span class="tag warn">${esc(r.offer)}</span>` : ''}</span>
+  <span class="num"><b>${eur(r.price)}</b>${r.ref_price ? `<br><span class="mute">${eur(r.ref_price)} ${unitLabel(r.ref_unit)}</span>` : ''}</span></button>`;
+async function runStoreSearch() {
+  const box = $('#storeRes'), q = $('#storeQ')?.value || '';
+  if (!box) return;
+  if (!CL.searchWords(q).length) { box.innerHTML = '<p class="mute" style="margin:0">Escribe qué buscas.</p>'; return; }
+  const my = ++storeSeq;
+  box.innerHTML = '<p class="mute" style="margin:0">Buscando…</p>';
+  try {
+    const r = await CL.searchStores(q, storeCtx.pid ? storeCtx.sid : '');
+    if (my !== storeSeq || !$('#storeRes')) return;
+    storeRes = r;
+    box.innerHTML = r.length ? r.map(srow).join('')
+      : '<p class="empty">Sin resultados. Prueba con menos palabras. (Si acabas de activar los precios automáticos, el catálogo se rellena la primera noche.)</p>';
+  } catch (e) { if (my === storeSeq) box.innerHTML = `<p class="mute">No se pudo buscar: ${esc(e.message || e)}</p>`; }
+}
+function linkStore(pid, r) {
+  S.links = (S.links || []).filter(l => !(l.pid === pid && l.sid === r.sid));
+  const l = {pid, sid: r.sid, ext_id: r.ext_id, label: r.name};
+  S.links.push(l);
+  if (online()) CL.put('product_links', {...l, created_by: CL.user.id}, 'pid,sid');
+  // Su precio de hoy, ya (después se actualiza solo cada noche).
+  const ex = latest(pid, r.sid);
+  if (!ex || +ex.price !== r.price || +ex.amount !== r.amount || (ex.offer || '') !== (r.offer || '')) {
+    const e = {id: uid(), pid, sid: r.sid, price: r.price, amount: r.amount, unit: r.unit, brand: r.brand || '', ean: validEan(r.ean) ? r.ean : '', date: today(), offer: r.offer || ''};
+    S.prices.push(e); sync.price(e);
+  }
+  const p = prod(pid);
+  if (p && !p.img && r.img) { p.img = r.img; sync.prod(p); }
+  save(); render(); toast(`Vinculado con ${store(r.sid).name}`);
+  prodDetail(pid);
+}
+function pickStore(r) {
+  if (storeCtx?.pid) return linkStore(storeCtx.pid, r);
+  // Nuevo producto desde la tienda (si ya existe uno con ese código de barras, se vincula a ese).
+  const ex = validEan(r.ean) && findByEan(r.ean);
+  if (ex) return linkStore(ex.id, r);
+  openDlg(prodForm({id: '', name: r.name.replace(/\s·\s.*$/, ''), brand: r.brand || '', cat: CAT_NAMES.includes(r.cat) ? r.cat : 'Otros',
+    amount: r.amount, unit: r.unit, ean: validEan(r.ean) ? r.ean : '', img: r.img || ''}));
+  $('#offMsg').textContent = `Datos de ${store(r.sid).name}. Mejor un nombre genérico ("Leche entera") para comparar entre marcas: luego podrás vincularlo también con las otras tiendas.`;
+  afterSave = pid => linkStore(pid, r);
+}
+
 function priceForm(pid, sid) {
   const p = prod(pid);
   return `<form id="priceForm" data-pid="${esc(pid)}">
@@ -695,7 +768,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.4</p>`;
+    <p class="mute">SuperCompara · versión 0.5</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -719,6 +792,7 @@ function applyPull(d) {
   S.products = d.products.map(p => ({...p, amount: +p.amount}));
   S.prices = d.prices.map(e => ({...e, price: +e.price, amount: +e.amount}));
   S.aliases = Object.fromEntries(d.aliases.map(a => [a.key, a.pid]));
+  S.links = (d.links || []).map(l => ({pid: l.pid, sid: l.sid, ext_id: l.ext_id, label: l.label || ''}));
   S.users = [{id, name: d.profile.name || 'Yo'}]; S.cur = id;
   S.lists = {[id]: d.list.map(i => ({pid: i.pid, qty: +i.qty, done: !!i.done}))};
   S.tickets = d.tickets.map(t => ({...t, uid: id, total: +t.total}));
@@ -922,6 +996,15 @@ document.addEventListener('click', e => {
   }
   if (a === 'delPrice') { S.prices = S.prices.filter(x => x.id !== id); sync.delPrice(id); save(); prodDetail(pid); return render(); }
   if (a === 'scanFind') return scan(code => handleEan(code, 'find'));
+  if (a === 'storeFind') return storeDlg({});
+  if (a === 'linkStore') return storeDlg({pid, sid: b.dataset.sid});
+  if (a === 'pickStore') { const r = storeRes[+b.dataset.i]; return r && pickStore(r); }
+  if (a === 'unlinkStore') {
+    const sid = b.dataset.sid;
+    S.links = (S.links || []).filter(l => !(l.pid === pid && l.sid === sid));
+    if (online()) CL.del('product_links', {pid, sid});
+    save(); toast('Vínculo quitado'); return prodDetail(pid);
+  }
   if (a === 'scanForm') return scan(code => { $('#fEan').value = code; lookupInForm(code); });
   if (a === 'scanShop') return scan(code => handleEan(code, 'shop'));
   if (a === 'searchShop') return openDlg(`<div class="hd"><h2>Elegir producto</h2>${X}</div><input id="shopQ" type="search" placeholder="Buscar…"><div id="shopRes" class="card" style="margin-top:10px">${shopResults('')}</div>`);
@@ -1036,6 +1119,7 @@ document.addEventListener('change', async e => {
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { query = e.target.value; const pos = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(pos, pos); }
   if (e.target.id === 'shopQ') $('#shopRes').innerHTML = shopResults(e.target.value);
+  if (e.target.id === 'storeQ') { clearTimeout(storeTimer); storeTimer = setTimeout(runStoreSearch, 350); }
 });
 $('#scanClose').addEventListener('click', () => { stopScan(); $('#scanDlg').close(); });
 $('#scanDlg').addEventListener('close', stopScan);

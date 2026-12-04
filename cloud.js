@@ -45,19 +45,21 @@ window.SCCloud = (() => {
     await flush();
     const since = new Date(); since.setFullYear(since.getFullYear() - 1);
     const month = new Date(); month.setDate(1); month.setHours(0, 0, 0, 0);
-    const [products, prices, aliases, list, tickets, profile, usage] = await Promise.all([
+    const [products, prices, aliases, list, tickets, profile, usage, links] = await Promise.all([
       all(() => c.from('products').select('id,name,brand,cat,amount,unit,ean,img,created_by').order('id')),
       all(() => c.from('prices').select('id,pid,sid,price,amount,unit,brand,ean,date,offer').gte('date', since.toISOString().slice(0, 10)).order('id')),
       all(() => c.from('aliases').select('key,pid').order('key')),
       all(() => c.from('list_items').select('pid,qty,done').eq('user_id', user.id).order('pid')),
       all(() => c.from('tickets').select('id,sid,date,total,lines').eq('user_id', user.id).order('date', {ascending: false})),
       c.from('profiles').select('name,home,cp,plan,premium_until').eq('id', user.id).maybeSingle(),
-      c.from('ai_usage').select('id', {count: 'exact', head: true}).eq('user_id', user.id).gte('created_at', month.toISOString())
+      c.from('ai_usage').select('id', {count: 'exact', head: true}).eq('user_id', user.id).gte('created_at', month.toISOString()),
+      // Vínculos con las tiendas online (si aún no se ha ejecutado precios-automaticos.sql, se ignora).
+      all(() => c.from('product_links').select('pid,sid,ext_id,label').order('pid').order('sid')).catch(() => [])
     ]);
     if (profile.error) throw profile.error;
     const p = profile.data || {};
     const premium = p.plan === 'premium' && (!p.premium_until || new Date(p.premium_until) > new Date());
-    return {products, prices, aliases, list, tickets, profile: p,
+    return {products, prices, aliases, list, tickets, links, profile: p,
       scans: {used: usage.count || 0, limit: premium ? (C.premiumScans || 100) : (C.freeScans || 3), premium}};
   }
 
@@ -101,6 +103,29 @@ window.SCCloud = (() => {
     return c.storage.from('product-images').getPublicUrl(path).data.publicUrl;
   }
 
+  // Catálogo de las tiendas online (lo rellena cada noche la función sync-prices).
+  const STOP = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'con', 'sin', 'y', 'en', 'para', 'por', 'al', 'a', 'un', 'una']);
+  const sNorm = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const stem = w => w.length > 5 && w.endsWith('es') ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w;
+  function searchWords(q) {
+    return sNorm(q).split(/[^a-z0-9ñç]+/).filter(w => w.length >= 2 && !STOP.has(w)).map(stem).slice(0, 5);
+  }
+  async function searchStores(q, sid) {
+    const words = searchWords(q);
+    if (!words.length) return [];
+    const c = await client();
+    const since = new Date(Date.now() - 4 * 864e5).toISOString();
+    let qb = c.from('store_products').select('sid,ext_id,name,brand,ean,price,ref_price,ref_unit,amount,unit,img,url,offer,cat').gte('seen_at', since);
+    for (const w of words) qb = qb.ilike('search', `%${w}%`);
+    if (sid) qb = qb.eq('sid', sid);
+    const {data, error} = await qb.order('ref_price', {ascending: true, nullsFirst: false}).limit(80);
+    if (error) throw error;
+    // Primero los que empiezan por lo buscado; dentro de cada grupo, del más barato por kg/L/ud al más caro.
+    const first = words[0];
+    return data.map(r => ({...r, price: +r.price, amount: +r.amount, ref_price: r.ref_price == null ? null : +r.ref_price}))
+      .sort((a, b) => (sNorm(a.name).startsWith(first) ? 0 : 1) - (sNorm(b.name).startsWith(first) ? 0 : 1));
+  }
+
   async function scanTicket(files) {
     const c = await client();
     const t0 = Date.now();
@@ -140,6 +165,6 @@ window.SCCloud = (() => {
     return data;
   }
 
-  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket,
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords,
     get user() { return user; }};
 })();
