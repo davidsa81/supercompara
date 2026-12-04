@@ -834,7 +834,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.5.2</p>`;
+    <p class="mute">SuperCompara · versión 0.5.3</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1193,5 +1193,7 @@ $('#scanOk').addEventListener('click', () => gotCode($('#scanManual').value));
 $('#scanManual').addEventListener('keydown', e => { if (e.key === 'Enter') gotCode(e.target.value); });
 
 boot();
-try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {}); } catch (e) {}
+// Si llega una versión nueva mientras la app está abierta, se recarga sola (una vez).
+try { if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!sessionStorage.getItem('sc.reloaded')) { sessionStorage.setItem('sc.reloaded', '1'); location.reload(); } }); } catch (e) {}
 }
