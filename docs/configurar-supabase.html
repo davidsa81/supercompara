@@ -255,6 +255,7 @@ create policy &quot;cambiar fotos propias&quot; on storage.objects for update to
 //                              sk-ant-… → Anthropic · AIza… → Gemini · sk-or-… → OpenRouter · cualquier otra → OpenAI
 //   AI_MODEL                 opcional. Por defecto: gpt-5-mini (OpenAI), claude-opus-5-5 (Anthropic), gemini-2.5-flash (Gemini)
 //   AI_BASE_URL              opcional, solo para servicios compatibles con OpenAI (p. ej. https://api.mistral.ai/v1)
+//   AI_TIMEOUT_SECONDS       opcional, por defecto 130 (Supabase corta a los ~150 s)
 //   ANTHROPIC_EFFORT         opcional: low | medium | high (por defecto low)
 //   FREE_SCANS_PER_MONTH     opcional, por defecto 3
 //   PREMIUM_SCANS_PER_MONTH  opcional, por defecto 100 (uso razonable, para controlar el coste)
@@ -316,11 +317,20 @@ type File64 = { type: string; data: string };
 type Result = { ticket: unknown; model: string; inTok: number; outTok: number };
 // Error con un mensaje ya pensado para la persona que usa la app.
 class AIError extends Error {
-  constructor(message: string, public status = 502, public code = &quot;ai&quot;) { super(message); }
+  status: number; code: string;
+  constructor(message: string, status = 502, code = &quot;ai&quot;) { super(message); this.status = status; this.code = code; }
 }
+// Supabase corta la función a los ~150 s sin avisar; cortamos antes para poder devolver un mensaje claro.
+const AI_TIMEOUT_MS = Number(env(&quot;AI_TIMEOUT_SECONDS&quot;) || 130) * 1000;
+const timeoutError = () =&gt; new AIError(`La IA tardó más de ${Math.round(AI_TIMEOUT_MS / 1000)} s en leer el ticket. Prueba con menos capturas o con un modelo más rápido (secreto AI_MODEL, p. ej. gpt-4.1-mini).`, 504, &quot;timeout&quot;);
 
 Deno.serve(async (req) =&gt; {
   if (req.method === &quot;OPTIONS&quot;) return new Response(&quot;ok&quot;, { headers: CORS });
+  // GET: comprobación rápida de que la función arranca y qué IA usará (sin mostrar la clave).
+  if (req.method === &quot;GET&quot;) {
+    try { const ai = provider(); return json({ ok: true, provider: ai.kind, model: ai.model }); }
+    catch (e) { return json({ ok: false, message: e instanceof Error ? e.message : String(e) }); }
+  }
   if (req.method !== &quot;POST&quot;) return json({ error: &quot;method&quot; }, 405);
   try {
     return await handle(req);
@@ -381,6 +391,7 @@ async function handle(req: Request): Promise&lt;Response&gt; {
 
   // 4. Leer el ticket con la IA elegida.
   const t0 = Date.now();
+  deadline = t0 + AI_TIMEOUT_MS;
   const r = ai.kind === &quot;anthropic&quot; ? await withAnthropic(ai, files)
     : ai.kind === &quot;gemini&quot; ? await withGemini(ai, files) : await withOpenAI(ai, files);
   console.log(`ticket leído en ${Math.round((Date.now() - t0) / 1000)} s, ${ai.kind}:${r.model}, tokens ${r.inTok}/${r.outTok}`);
@@ -392,6 +403,7 @@ async function handle(req: Request): Promise&lt;Response&gt; {
 }
 
 type AI = ReturnType&lt;typeof provider&gt;;
+let deadline = 0;
 const SCHEMA_TEXT = `\nResponde SOLO con un objeto JSON (sin texto alrededor) que cumpla este esquema JSON:\n${JSON.stringify(SCHEMA)}`;
 
 function parse(text: string) {
@@ -439,8 +451,10 @@ function httpError(ai: AI, status: number, detail: string): AIError {
 async function post(ai: AI, url: string, headers: Record&lt;string, string&gt;, body: unknown) {
   let res: Response;
   try {
-    res = await fetch(url, { method: &quot;POST&quot;, headers: { &quot;Content-Type&quot;: &quot;application/json&quot;, ...headers }, body: JSON.stringify(body) });
+    res = await fetch(url, { method: &quot;POST&quot;, headers: { &quot;Content-Type&quot;: &quot;application/json&quot;, ...headers }, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(Math.max(5000, deadline - Date.now())) });
   } catch (e) {
+    if (e instanceof DOMException &amp;&amp; (e.name === &quot;TimeoutError&quot; || e.name === &quot;AbortError&quot;)) throw timeoutError();
     throw new AIError(`No se pudo conectar con el servicio de IA (${e instanceof Error ? e.message : e}).`);
   }
   const text = await res.text();
@@ -453,25 +467,29 @@ async function withOpenAI(ai: AI, files: File64[]): Promise&lt;Result&gt; {
   const content: unknown[] = files.map((f) =&gt; f.type === &quot;application/pdf&quot;
     ? { type: &quot;file&quot;, file: { filename: &quot;ticket.pdf&quot;, file_data: `data:application/pdf;base64,${f.data}` } }
     : { type: &quot;image_url&quot;, image_url: { url: `data:${f.type};base64,${f.data}`, detail: &quot;high&quot; } });
-  const reasoning = /^(openai\/)?(gpt-5|o\d)/.test(ai.model);
-  const req = (format: unknown, extra = &quot;&quot;) =&gt; ({
-    model: ai.model,
-    messages: [{ role: &quot;user&quot;, content: [...content, { type: &quot;text&quot;, text: PROMPT + extra }] }],
-    response_format: format,
-    max_completion_tokens: 32000,
-    ...(reasoning ? { reasoning_effort: &quot;low&quot; } : {}),
-  });
+  // Transcribir un ticket no necesita razonar: en los modelos que razonan se pide el mínimo (mucho más rápido).
+  const m = ai.model.replace(/^openai\//, &quot;&quot;);
+  let effort: string | null = /^gpt-5(-mini|-nano)?$/.test(m) ? &quot;minimal&quot; : /^(gpt-5|o\d)/.test(m) ? &quot;low&quot; : null;
+  let strict = true;
   const url = `${ai.base}/chat/completions`, h = { Authorization: `Bearer ${ai.key}` };
   let r;
-  try {
-    r = await post(ai, url, h, req({ type: &quot;json_schema&quot;, json_schema: { name: &quot;ticket&quot;, strict: true, schema: SCHEMA } }));
-  } catch (e) {
-    // Algunos modelos o servicios compatibles no admiten esquema estricto: se reintenta pidiendo JSON simple.
-    const raw = String((e as { raw?: string }).raw ?? &quot;&quot;);
-    if ((e as { httpStatus?: number }).httpStatus !== 400 || !/response_format|json_schema|schema|reasoning_effort/i.test(raw)) throw e;
-    const plain = req({ type: &quot;json_object&quot; }, SCHEMA_TEXT) as Record&lt;string, unknown&gt;;
-    delete plain.reasoning_effort;
-    r = await post(ai, url, h, plain);
+  for (let i = 0; ; i++) {
+    const body: Record&lt;string, unknown&gt; = {
+      model: ai.model,
+      messages: [{ role: &quot;user&quot;, content: [...content, { type: &quot;text&quot;, text: PROMPT + (strict ? &quot;&quot; : SCHEMA_TEXT) }] }],
+      response_format: strict ? { type: &quot;json_schema&quot;, json_schema: { name: &quot;ticket&quot;, strict: true, schema: SCHEMA } } : { type: &quot;json_object&quot; },
+      max_completion_tokens: 32000,
+    };
+    if (effort) body.reasoning_effort = effort;
+    try { r = await post(ai, url, h, body); break; }
+    catch (e) {
+      // Si el modelo o el servicio no admite algún parámetro, se reintenta sin él.
+      const raw = String((e as { raw?: string }).raw ?? &quot;&quot;);
+      if ((e as { httpStatus?: number }).httpStatus !== 400 || i &gt; 2) throw e;
+      if (effort &amp;&amp; /reasoning/i.test(raw)) effort = effort === &quot;minimal&quot; ? &quot;low&quot; : null;
+      else if (strict &amp;&amp; /response_format|json_schema|schema/i.test(raw)) strict = false;
+      else throw e;
+    }
   }
   const ch = r.choices?.[0];
   if (ch?.message?.refusal) throw new AIError(&quot;La IA no ha querido procesar este ticket.&quot;, 422);
@@ -510,8 +528,10 @@ async function withAnthropic(ai: AI, files: File64[]): Promise&lt;Result&gt; {
   let r;
   try {
     // En streaming la conexión no se queda parada mientras escribe un ticket largo.
-    r = await client.beta.messages.stream(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming).finalMessage();
+    r = await client.beta.messages.stream(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming,
+      { signal: AbortSignal.timeout(Math.max(5000, deadline - Date.now())) }).finalMessage();
   } catch (e) {
+    if (e instanceof Anthropic.APIUserAbortError || (e instanceof DOMException &amp;&amp; e.name === &quot;TimeoutError&quot;)) throw timeoutError();
     if (e instanceof Anthropic.APIError &amp;&amp; e.status) throw httpError(ai, e.status, e.message);
     if (e instanceof Anthropic.APIError) throw new AIError(&quot;No se pudo conectar con el servicio de IA.&quot;);
     throw e;
@@ -525,7 +545,7 @@ async function withAnthropic(ai: AI, files: File64[]): Promise&lt;Result&gt; {
 <p class="note">Secretos opcionales:</p>
 <ul><li><code>AI_MODEL</code>: otro modelo del mismo proveedor (p. ej. <code>gpt-4.1-mini</code>, <code>gpt-5</code>, <code>claude-sonnet-5-5</code>, <code>gemini-2.5-pro</code>). Úsalo si sale el aviso de que el modelo no está disponible en tu cuenta.</li>
 <li><code>AI_PROVIDER</code> (<code>openai</code>, <code>anthropic</code> o <code>gemini</code>) y <code>AI_BASE_URL</code>: para servicios compatibles con OpenAI como Mistral (<code>https://api.mistral.ai/v1</code>), DeepSeek o Groq.</li>
-<li><code>ANTHROPIC_EFFORT</code> (solo Claude, por defecto <code>low</code>), <code>FREE_SCANS_PER_MONTH</code> (por defecto 3) y <code>PREMIUM_SCANS_PER_MONTH</code> (por defecto 100).</li></ul>
+<li><code>AI_TIMEOUT_SECONDS</code> (por defecto 130; Supabase corta a los ~150 s), <code>ANTHROPIC_EFFORT</code> (solo Claude, por defecto <code>low</code>), <code>FREE_SCANS_PER_MONTH</code> (por defecto 3) y <code>PREMIUM_SCANS_PER_MONTH</code> (por defecto 100).</li></ul>
 </div></section>
 
 <section class="step"><div class="n">6</div><div>

@@ -103,7 +103,19 @@ window.SCCloud = (() => {
 
   async function scanTicket(files) {
     const c = await client();
+    const t0 = Date.now();
     const {data, error} = await c.functions.invoke('scan-ticket', {body: {files}});
+    if (error && !(error.context instanceof Response)) {
+      // No llegó respuesta: averiguar si la función arranca (GET de prueba) para dar un mensaje útil.
+      const secs = Math.round((Date.now() - t0) / 1000);
+      const probe = await c.functions.invoke('scan-ticket', {method: 'GET'}).catch(e => ({error: e}));
+      let text;
+      if (probe.error) text = `La función "scan-ticket" no responde (ni siquiera a una prueba). Suele ser que el despliegue falló o el código se pegó incompleto: vuelve a pegarlo y pulsa Deploy, y mira Edge Functions → scan-ticket → Logs. (${error.name})`;
+      else if (probe.data && probe.data.ok === false) text = probe.data.message;
+      else if (secs >= 100) text = `El servidor cortó la lectura a los ${secs} s (límite de tiempo de Supabase). Prueba con menos capturas o con un modelo más rápido (secreto AI_MODEL, p. ej. gpt-4.1-mini).`;
+      else text = `La función responde (${probe.data?.provider || '?'} · ${probe.data?.model || '?'}), pero la lectura falló a los ${secs} s sin respuesta. Mira Edge Functions → scan-ticket → Logs y pásame el error que aparezca.`;
+      const err = new Error(text); err.status = 0; throw err;
+    }
     if (error) {
       // Traducir el error a algo útil: código HTTP + mensaje del servidor si lo hay.
       const res = error.context instanceof Response ? error.context : null;
