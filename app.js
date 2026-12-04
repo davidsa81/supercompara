@@ -632,7 +632,7 @@ function parseTicketText(txt) {
     let up = m[3] ? num(m[3]) : price / qty, name = m[2].trim();
     // Si el "precio unidad" no cuadra con cantidad × precio = importe, era parte del nombre (p. ej. "LAGER 0,33").
     if (m[3] && Math.abs(up * qty - price) > .02) { name = `${name} ${m[3]}`; up = price / qty; }
-    lines.push({raw: r, name: cap(name), brand: '', category: weighed ? 'Carne y pescado' : 'Otros', qty, weighed,
+    lines.push({raw: r, name: cap(name), brand: '', category: weighed ? (/queso/i.test(name) ? 'Lácteos y huevos' : 'Carne y pescado') : 'Otros', qty, weighed,
       unit_price: Math.round(up * 1000) / 1000, total: price, amount: 1, unit: weighed ? 'kg' : 'ud'});
   }
   return {store: sid, store_name: '', date, total: total || lines.reduce((a, l) => a + l.total, 0), lines};
@@ -688,6 +688,32 @@ async function estimateFresh(lines, sid) {
     n++;
   }
   return n;
+}
+/* Ticket de Consum: una cantidad con decimales (0,235) es lo pesado en el mostrador de carne o charcutería.
+   Arregla las líneas y precios que se guardaron por unidades antes de esta versión: €/kg = importe ÷ kg. */
+function repairWeighed() {
+  let fixed = 0;
+  const touched = new Set();
+  for (const t of S.tickets) {
+    let ch = false;
+    for (const l of t.lines) {
+      const kg = +l.qty;
+      if (!(kg > 0) || !(l.total > 0) || l.est || (!l.w && (kg % 1 === 0 || kg >= 50))) continue;
+      const p = prod(l.pid); if (!p) continue;
+      const wrongProd = p.unit === 'ud';
+      if (!l.w || wrongProd) { l.w = true; ch = true; }
+      if (wrongProd) { p.amount = 1; p.unit = 'kg'; sync.prod(p); touched.add(p.id); }
+      const [pq] = base(p.amount, p.unit), q = kg / pq;
+      if (Math.abs((l.q ?? 0) - q) > 1e-6) { l.q = q; ch = true; }
+      const perKg = Math.round(l.total / kg * 1000) / 1000;
+      for (const e of S.prices.filter(e => e.pid === p.id && e.sid === t.sid && e.date === t.date && e.unit === 'ud')) {
+        Object.assign(e, {price: perKg, amount: 1, unit: 'kg'}); sync.price(e); touched.add(p.id);
+      }
+    }
+    if (ch) { sync.ticket(t); fixed++; }
+  }
+  if (fixed || touched.size) save();
+  return touched.size;
 }
 // Arregla los productos frescos que se guardaron por unidades antes de esta versión (una vez por sesión).
 let freshFixed = false;
@@ -765,7 +791,7 @@ function saveDraft() {
       S.products.push(p); sync.prod(p);
     }
     // Si el producto estaba guardado por unidades y ahora se ha comprado al peso, pasa a compararse por kilo.
-    if (l.weighed && p.unit === 'ud' && priceMode({...p, unit: 'kg'}) === 'kg') { p.amount = 1; p.unit = 'kg'; sync.prod(p); }
+    if (l.weighed && p.unit === 'ud') { p.amount = 1; p.unit = 'kg'; sync.prod(p); }
     const ak = d.sid + '|' + norm(l.raw);
     if (S.aliases[ak] !== p.id) { S.aliases[ak] = p.id; sync.alias(ak, p.id); }
     const [pq] = base(p.amount, p.unit);
@@ -895,7 +921,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.5.4</p>`;
+    <p class="mute">SuperCompara · versión 0.5.5</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -929,7 +955,7 @@ function applyPull(d) {
   lastPull = Date.now(); save();
 }
 async function pullNow(quiet) {
-  try { applyPull(await CL.pull()); repairFresh(); }
+  try { applyPull(await CL.pull()); if (repairWeighed()) render(); repairFresh(); }
   catch (e) { if (!quiet) toast('Sin conexión: muestro los datos guardados en el móvil.'); }
 }
 async function afterLogin() {
@@ -964,7 +990,7 @@ function accountDlg() {
     ${CL.pending() ? `<p class="mute">${CL.pending()} cambios pendientes de enviar (se envían al recuperar la conexión).</p>` : ''}`);
 }
 async function boot() {
-  if (!CL.enabled) return render();
+  if (!CL.enabled) { repairWeighed(); return render(); }
   CL.onAuth((ev, u) => {
     if (ev === 'PASSWORD_RECOVERY') openDlg(`<div class="hd"><h2>Nueva contraseña</h2>${X}</div><form id="newPass"><input id="np" type="password" minlength="6" autocomplete="new-password" required><button class="pri" style="width:100%;margin-top:10px">Guardar</button></form>`);
     if (ev === 'SIGNED_IN' && u && S.syncedUid !== u.id && !booting) afterLogin();
