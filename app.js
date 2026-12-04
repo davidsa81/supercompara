@@ -490,12 +490,13 @@ const TICKET_SCHEMA = {
   }
 };
 const TICKET_PROMPT = `Es un ticket de compra de un supermercado español. Si hay varias imágenes, son capturas consecutivas del mismo ticket que se solapan: cada producto UNA sola vez. Si la cantidad tiene decimales (0,235) es un producto al peso en kg. Ignora las líneas "Acumula al cheque". Extrae cada línea de producto.
-- raw: el texto tal cual aparece en el ticket.
+- raw: la línea tal cual aparece en el ticket, INCLUIDA la cantidad del principio (p. ej. "0,235 AÑOJO GUISAR").
 - name: nombre GENÉRICO en español, sin marca y sin abreviaturas, con mayúscula inicial (p. ej. "LECHE ENT HACEND 1L" -> "Leche entera").
 - brand: marca si se deduce (Hacendado, Deliplus, Consum, Milbona…), si no "".
 - qty: unidades compradas; si es a granel/pesado, los kg (weighed=true).
 - Fruta, verdura, carne y pescado al peso: weighed=true, qty en kg (300 g -> 0.3) y unit_price en €/kg.
 - unit_price: precio de una unidad (o €/kg si weighed). total: importe de la línea.
+- Tickets de Consum (columnas CANT ARTICULO PVP EUROS): una CANT con decimales (0,235 AÑOJO GUISAR 4,22) es lo pesado en el mostrador de carne, charcutería o quesos: qty=0.235, weighed=true, total=4.22 y unit_price = total/qty (17.957 €/kg), amount 1 y unit "kg". El último número es el importe, nunca el €/kg.
 - amount y unit: tamaño del envase si se deduce del texto (1 l, 500 g, 6 ud); si no, 1 y "ud". Para pesados: 1 y "kg".
 - Aplica en la línea los descuentos que aparezcan justo debajo de ella (total ya descontado).
 - No incluyas totales, IVA, pagos, bolsas de plástico ni puntos de fidelidad.
@@ -696,24 +697,32 @@ function repairWeighed() {
   const touched = new Set();
   for (const t of S.tickets) {
     let ch = false;
-    for (const l of t.lines) {
-      const kg = +l.qty;
-      if (!(kg > 0) || !(l.total > 0) || l.est || (!l.w && (kg % 1 === 0 || kg >= 50))) continue;
-      const p = prod(l.pid); if (!p) continue;
-      const wrongProd = p.unit === 'ud';
-      if (!l.w || wrongProd) { l.w = true; ch = true; }
-      if (wrongProd) { p.amount = 1; p.unit = 'kg'; sync.prod(p); touched.add(p.id); }
+    const lines = t.lines.filter(l => !l.est && l.total > 0 && prod(l.pid));
+    const kgs = new Map(lines.map(l => [l, lineKg(l)]));
+    for (const l of lines) {
+      const kg = kgs.get(l); if (!kg) continue;
+      const p = prod(l.pid);
+      if (!l.w || +l.qty !== kg) { l.w = true; l.qty = kg; ch = true; }
+      if (p.unit !== 'kg' && !(p.unit === 'g' && p.amount === 1000)) {
+        // Lo del mostrador se compara por kilo (el resto de tiendas siguen valiendo: se pasa todo a la misma base).
+        if (p.unit === 'ud' || p.unit === 'g') { p.amount = 1; p.unit = 'kg'; sync.prod(p); touched.add(p.id); }
+      }
       const [pq] = base(p.amount, p.unit), q = kg / pq;
       if (Math.abs((l.q ?? 0) - q) > 1e-6) { l.q = q; ch = true; }
+      // Precios de ese día y tienda: cada uno debe ser el €/kg de alguna línea pesada de este producto.
+      const perKgs = lines.filter(o => o.pid === l.pid && kgs.get(o)).map(o => Math.round(o.total / kgs.get(o) * 1000) / 1000);
       const perKg = Math.round(l.total / kg * 1000) / 1000;
-      for (const e of S.prices.filter(e => e.pid === p.id && e.sid === t.sid && e.date === t.date && e.unit === 'ud')) {
+      for (const e of S.prices.filter(e => e.pid === p.id && e.sid === t.sid && e.date === t.date)) {
+        const ek = e.unit === 'kg' ? e.price / (+e.amount || 1) : null;
+        if (ek != null && perKgs.some(v => Math.abs(v - ek) <= v * .02)) continue;
         Object.assign(e, {price: perKg, amount: 1, unit: 'kg'}); sync.price(e); touched.add(p.id);
+        break;
       }
     }
     if (ch) { sync.ticket(t); fixed++; }
   }
   if (fixed || touched.size) save();
-  return touched.size;
+  return touched.size + fixed;
 }
 // Arregla los productos frescos que se guardaron por unidades antes de esta versión (una vez por sesión).
 let freshFixed = false;
@@ -743,7 +752,16 @@ async function repairFresh() {
 
 /* Fruta, verdura, carne y pescado frescos van siempre al peso (€/kg): una cantidad con decimales (0,300) son kg,
    y una bandeja o bolsa con su peso (300 g) también se pasa a kg para sacar el precio por kilo. */
+// Kilos de una línea: la cantidad con decimales, o la que aparece al principio del texto del ticket ("0,235 AÑOJO…").
+function lineKg(l) {
+  const q = +l.qty;
+  if (q > 0 && q % 1 !== 0 && q < 50) return q;
+  const m = String(l.raw || '').match(/^\s*(\d{1,2}[.,]\d{2,3})\s+(?!kg\b)[a-zñ1/]/i);
+  const k = m ? num(m[1]) : 0;
+  return k > 0 && k < 50 && (!q || q === 1 || l.w || l.weighed) ? k : null;
+}
 function weighLine(l) {
+  const raw = lineKg(l); if (raw && raw !== +l.qty) l = {...l, qty: raw, weighed: true};
   const qty = +l.qty || 1, total = +l.total || 0, unit = String(l.unit || '').toLowerCase();
   const fresh = priceMode({name: l.name || l.raw || '', cat: l.category, amount: 1, unit: 'kg'}) === 'kg';
   let kg = null;
@@ -921,7 +939,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.5.5</p>`;
+    <p class="mute">SuperCompara · versión 0.5.6</p>`;
 }
 
 /* ---------- Cuenta ---------- */

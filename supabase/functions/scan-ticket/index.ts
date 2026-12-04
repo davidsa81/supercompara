@@ -52,11 +52,12 @@ const SCHEMA = {
 
 const PROMPT = `Es un ticket de compra de un supermercado español. Puede venir en varias imágenes: son capturas consecutivas del mismo ticket y suelen solaparse; cada producto debe aparecer UNA sola vez (no dupliques las líneas que se ven en dos imágenes).
 Extrae cada línea de producto:
-- raw: el texto del artículo tal cual aparece en el ticket.
+- raw: la línea del artículo tal cual aparece en el ticket, INCLUIDA la cantidad del principio (p. ej. "0,235 AÑOJO GUISAR").
 - name: nombre GENÉRICO en español, sin marca y sin abreviaturas, con mayúscula inicial (p. ej. "L.CALC.ENT.CONSUM1L" -> "Leche entera con calcio", "TOM.FRITO CONSU.P-3" -> "Tomate frito").
 - brand: marca si se deduce (Hacendado, Deliplus, Consum, Milbona, Gullón…); si no, "".
 - qty: unidades compradas. Si la cantidad tiene decimales (p. ej. "0,235") es un producto al peso: qty son los kg y weighed=true.
 - unit_price: precio de una unidad (o €/kg si weighed). total: importe de la línea.
+- Tickets de Consum (columnas CANT ARTICULO PVP EUROS): una CANT con decimales (0,235 AÑOJO GUISAR 4,22) es lo pesado en el mostrador de carne, charcutería o quesos: qty=0.235, weighed=true, total=4.22 y unit_price = total/qty (17.957 €/kg), amount 1 y unit "kg". El último número es el importe, nunca el €/kg.
 - Fruta, verdura, carne y pescado vendidos al peso: weighed=true, qty en kg (si el ticket pone 300 g, qty=0.3) y unit_price en €/kg.
 - amount y unit: tamaño del envase si se deduce (1L -> 1 "l", 500GR -> 500 "g", P6 o P-4 -> 6 o 4 "ud" si es un pack); si no, 1 y "ud". Para pesados: 1 y "kg".
 - Si debajo de una línea aparece un descuento, réstalo del total de esa línea.
