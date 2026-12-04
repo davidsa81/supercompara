@@ -365,6 +365,7 @@ function prodDetail(pid) {
       <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.e ? (c => eur(c.v) + '<br><span class="mute">' + c.lab + '</span>')(cmpPrice(p, r.e)) : ''}</td>
       <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(fdate(r.e.date).slice(0,5))}</span>` : ''}</td></tr>`).join('')}
     </tbody></table>
+    ${priceMode(p) === 'kg' && p.unit === 'ud' ? `<p class="banner" style="margin:8px 0 0">Este producto está guardado por unidades. Para compararlo por kilo, pulsa <b>Editar</b> y pon cantidad 1 y unidad kg (los precios por pieza sin peso no se pueden pasar a €/kg).</p>` : ''}
     <p class="mute" style="margin:6px 0 0">${priceMode(p) === 'envase' ? `Precio por envase de ${esc(sizeTxt(p))} (si la tienda lo vende en otro tamaño, se calcula para este).` : priceMode(p) === 'unit' ? `Precio por ${esc(canWord(p))} de ${esc(sizeTxt(p))}, también en los packs.` : priceMode(p) === 'docena' ? 'Precio por docena, aunque se venda en otros tamaños.' : 'Precio por kilo.'}</p>
     ${online() ? autoBlock(pid) : ''}
     <h3>Añadir precio</h3>${priceForm(pid, S.home)}
@@ -493,6 +494,7 @@ const TICKET_PROMPT = `Es un ticket de compra de un supermercado español. Si ha
 - name: nombre GENÉRICO en español, sin marca y sin abreviaturas, con mayúscula inicial (p. ej. "LECHE ENT HACEND 1L" -> "Leche entera").
 - brand: marca si se deduce (Hacendado, Deliplus, Consum, Milbona…), si no "".
 - qty: unidades compradas; si es a granel/pesado, los kg (weighed=true).
+- Fruta, verdura, carne y pescado al peso: weighed=true, qty en kg (300 g -> 0.3) y unit_price en €/kg.
 - unit_price: precio de una unidad (o €/kg si weighed). total: importe de la línea.
 - amount y unit: tamaño del envase si se deduce del texto (1 l, 500 g, 6 ud); si no, 1 y "ud". Para pesados: 1 y "kg".
 - Aplica en la línea los descuentos que aparezcan justo debajo de ella (total ya descontado).
@@ -654,10 +656,22 @@ function guessProduct(line, sid) {
 }
 
 let draft = null;
+/* Fruta, verdura, carne y pescado frescos van siempre al peso (€/kg): una cantidad con decimales (0,300) son kg,
+   y una bandeja o bolsa con su peso (300 g) también se pasa a kg para sacar el precio por kilo. */
+function weighLine(l) {
+  const qty = +l.qty || 1, total = +l.total || 0, unit = String(l.unit || '').toLowerCase();
+  const fresh = priceMode({name: l.name || l.raw || '', cat: l.category, amount: 1, unit: 'kg'}) === 'kg';
+  let kg = null;
+  if (l.weighed || (qty % 1 !== 0 && qty < 50)) kg = qty;
+  else if (fresh && (unit === 'kg' || unit === 'g') && +l.amount > 0) kg = qty * (unit === 'g' ? +l.amount / 1000 : +l.amount);
+  if (!kg || !(kg > 0)) return l;
+  const perKg = total > 0 ? Math.round(total / kg * 1000) / 1000 : +l.unit_price || 0;
+  return {...l, weighed: true, qty: Math.round(kg * 1000) / 1000, unit_price: perKg, amount: 1, unit: 'kg'};
+}
 function reviewTicket(data) {
   const sid = S.stores.some(s => s.id === data.store) ? data.store : (shopStore || S.home);
   draft = {sid, date: /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? data.date : today(), total: +data.total || 0,
-    lines: (data.lines || []).filter(l => l.raw || l.name).map(l => ({...l, pid: guessProduct(l, sid)}))};
+    lines: (data.lines || []).filter(l => l.raw || l.name).map(weighLine).map(l => ({...l, pid: guessProduct(l, sid)}))};
   renderReview();
 }
 function renderReview() {
@@ -689,6 +703,8 @@ function saveDraft() {
         amount: l.weighed ? 1 : (+l.amount || 1), unit: l.weighed ? 'kg' : (UNITS.includes(l.unit) ? l.unit : 'ud'), ean: '', img: ''};
       S.products.push(p); sync.prod(p);
     }
+    // Si el producto estaba guardado por unidades y ahora se ha comprado al peso, pasa a compararse por kilo.
+    if (l.weighed && p.unit === 'ud' && priceMode({...p, unit: 'kg'}) === 'kg') { p.amount = 1; p.unit = 'kg'; sync.prod(p); }
     const ak = d.sid + '|' + norm(l.raw);
     if (S.aliases[ak] !== p.id) { S.aliases[ak] = p.id; sync.alias(ak, p.id); }
     const [pq] = base(p.amount, p.unit);
@@ -818,7 +834,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.5.1</p>`;
+    <p class="mute">SuperCompara · versión 0.5.2</p>`;
 }
 
 /* ---------- Cuenta ---------- */

@@ -57,6 +57,7 @@ Extrae cada línea de producto:
 - brand: marca si se deduce (Hacendado, Deliplus, Consum, Milbona, Gullón…); si no, "".
 - qty: unidades compradas. Si la cantidad tiene decimales (p. ej. "0,235") es un producto al peso: qty son los kg y weighed=true.
 - unit_price: precio de una unidad (o €/kg si weighed). total: importe de la línea.
+- Fruta, verdura, carne y pescado vendidos al peso: weighed=true, qty en kg (si el ticket pone 300 g, qty=0.3) y unit_price en €/kg.
 - amount y unit: tamaño del envase si se deduce (1L -> 1 "l", 500GR -> 500 "g", P6 o P-4 -> 6 o 4 "ud" si es un pack); si no, 1 y "ud". Para pesados: 1 y "kg".
 - Si debajo de una línea aparece un descuento, réstalo del total de esa línea.
 - No incluyas totales, IVA, formas de pago, bolsas, ni líneas de puntos o "Acumula al cheque".
