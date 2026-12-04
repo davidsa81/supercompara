@@ -146,6 +146,41 @@ function costAt(pid, qty, sid) {
   const [pq, pu] = base(p.amount, p.unit), up = unitPrice(e);
   return up.u === pu ? qty * pq * up.v : qty * e.price;
 }
+/* Cómo se muestra el precio de cada producto, como se compra de verdad:
+   fruta, verdura, carne y pescado frescos → €/kg · huevos → €/docena ·
+   cerveza y refrescos en lata, tercio o botellín → € por lata · el resto (agua, tortitas, detergentes, higiene…) → € por envase.
+   Para ordenar siempre se usa el precio por kg/L/ud, así que la tienda más barata no cambia. */
+const CAN_RE = /\b(latas?|botellin(es)?|tercios?)\b/;
+const PROCESSED_RE = /frit|salsa|conserva|tarro|\bbote\b|brik|zumo|nectar|congelad|\blatas?\b|crema|pure\b|gazpacho|preparad|empanad|hamburguesa|nugget|varitas|surimi|ahumad|cocid|asad|pate\b|loncha|fiambre|embutido|salchicha|chorizo|jamon cocido|en aceite/;
+function priceMode(x) {
+  const n = norm(x.name || ''), [q, u] = base(x.amount, x.unit);
+  if (/\bhuevos?\b/.test(n) && !/chocolate|pascua|kinder|sorpresa/.test(n)) return 'docena';
+  if (x.cat === 'Bebidas' && (CAN_RE.test(n) || (/cerveza|refresco|\bcola\b|tonica|gaseosa|isotonic|energetic/.test(n) && u === 'l' && (q <= 0.5 || /pack/.test(n))))) return 'unit';
+  if (/^(Frutas y verduras|Carne y pescado)$/.test(x.cat) && !PROCESSED_RE.test(n)) return 'kg';
+  return 'envase';
+}
+function canWord(x, k = 1) {
+  const n = norm(x.name || ''), [q, u] = base(x.amount, x.unit), one = q / k;
+  return /tercio/.test(n) ? 'tercio' : /botellin/.test(n) ? 'botellín' : /lata/.test(n) ? 'lata'
+    : u === 'l' ? (one <= 0.335 && !/agua/.test(n) ? 'lata' : 'botella') : 'ud';
+}
+const MODE_TXT = {kg: 'por kg', docena: 'por docena', unit: 'por unidad', envase: 'por envase'};
+// Precio de una tienda tal como se compara en ese producto: {v, lab}
+function cmpPrice(p, e) {
+  const up = unitPrice(e), mode = priceMode(p);
+  if (mode === 'kg') return {v: up.v, lab: unitLabel(up.u)};
+  if (mode === 'docena' && up.u === 'ud') return {v: up.v * 12, lab: '€/docena'};
+  const [pq, pu] = base(p.amount, p.unit);
+  return {v: up.u === pu ? pq * up.v : e.price, lab: mode === 'unit' ? '€/' + canWord(p) : '€/envase'};
+}
+// Unidades de un pack (6 latas, 4 yogures…) a partir del nombre o del tamaño.
+function packUnits(r) {
+  const n = norm(r.name || '');
+  let m = n.match(/pack ?(\d+)/) || n.match(/(\d+) ?x ?\d/) || n.match(/(\d+) (latas|botellines|tercios|botellas|unidades|uds?)\b/);
+  if (m && +m[1] > 1 && +m[1] < 100) return +m[1];
+  if (r.unit === 'l' && r.amount > 0.5) for (const c of [0.33, 0.25, 0.2, 0.5, 0.375]) { const k = r.amount / c; if (Math.round(k) >= 2 && Math.abs(k - Math.round(k)) < 0.02) return Math.round(k); }
+  return 1;
+}
 function bestFor(pid) {
   let b = null;
   for (const s of activeStores()) {
@@ -291,7 +326,7 @@ function viewProductos() {
       const b = bestFor(p.id), inList = L().some(i => i.pid === p.id);
       return `<div class="pcard"><button class="ghost pbody" data-act="openProd" data-pid="${esc(p.id)}">${pimg(p, 'pic')}
         <span class="name">${esc(p.name)}</span><span class="mute">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))}</span>
-        ${b ? `<span class="price">${eur(b.up.v)} <small>${unitLabel(b.up.u)}</small></span><span class="mute">${dot(b.s.id)} ${esc(b.s.name)}</span>` : `<span class="tag warn">sin precios</span>`}</button>
+        ${b ? `<span class="price">${(c => `${eur(c.v)} <small>${c.lab}</small>`)(cmpPrice(p, b.e))}</span><span class="mute">${dot(b.s.id)} ${esc(b.s.name)}</span>` : `<span class="tag warn">sin precios</span>`}</button>
         <button class="sm addl${inList ? ' in' : ''}" data-act="addList" data-pid="${esc(p.id)}">${inList ? 'En lista ✓' : '+ Lista'}</button></div>`;
     }).join('') + `</div>`;
   }
@@ -325,11 +360,12 @@ function prodDetail(pid) {
   const hist = S.prices.filter(e => e.pid === pid).sort((a,b) => b.date.localeCompare(a.date)).slice(0, 30);
   openDlg(`<div class="hd"><h2>${esc(p.name)}</h2><button class="sm" data-act="editProd" data-pid="${esc(pid)}">Editar</button>${X}</div>
     <div class="row" style="margin-bottom:8px">${pimg(p, 'pic big')}<p class="mute grow" style="margin:0">${esc([p.brand, sizeTxt(p), p.cat, p.ean].filter(Boolean).join(' · '))}</p></div>
-    <table><thead><tr><th>Tienda</th><th class="num">Precio</th><th class="num">Por unidad</th><th class="num">Fecha</th></tr></thead><tbody>
+    <table><thead><tr><th>Tienda</th><th class="num">Precio</th><th class="num">${priceMode(p) === 'unit' ? 'Por ' + esc(canWord(p)) : esc(MODE_TXT[priceMode(p)][0].toUpperCase() + MODE_TXT[priceMode(p)].slice(1))}</th><th class="num">Fecha</th></tr></thead><tbody>
     ${rows.map((r,i) => `<tr class="${i===0&&r.e?'best':''}"><td>${dot(r.s.id)} ${esc(r.s.name)}${r.e&&r.e.brand?`<div class="mute">${esc(r.e.brand)} · ${esc(String(r.e.amount).replace('.',','))} ${esc(r.e.unit)}</div>`:''}${r.e&&r.e.offer?`<div><span class="tag warn">${esc(r.e.offer)}</span></div>`:''}</td>
-      <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.up ? eur(r.up.v) + '<br><span class="mute">' + unitLabel(r.up.u) + '</span>' : ''}</td>
+      <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.e ? (c => eur(c.v) + '<br><span class="mute">' + c.lab + '</span>')(cmpPrice(p, r.e)) : ''}</td>
       <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(fdate(r.e.date).slice(0,5))}</span>` : ''}</td></tr>`).join('')}
     </tbody></table>
+    <p class="mute" style="margin:6px 0 0">${priceMode(p) === 'envase' ? `Precio por envase de ${esc(sizeTxt(p))} (si la tienda lo vende en otro tamaño, se calcula para este).` : priceMode(p) === 'unit' ? `Precio por ${esc(canWord(p))} de ${esc(sizeTxt(p))}, también en los packs.` : priceMode(p) === 'docena' ? 'Precio por docena, aunque se venda en otros tamaños.' : 'Precio por kilo.'}</p>
     ${online() ? autoBlock(pid) : ''}
     <h3>Añadir precio</h3>${priceForm(pid, S.home)}
     ${hist.length ? `<details style="margin-top:14px"><summary>Historial (${hist.length})</summary><table><tbody>${hist.map(e => `<tr><td>${esc(fdate(e.date))}</td><td>${esc(store(e.sid).name)}</td><td class="num">${eur(e.price)}</td><td class="num"><button class="sm ghost" data-act="delPrice" data-id="${esc(e.id)}" data-pid="${esc(pid)}" aria-label="Borrar precio">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}
@@ -364,7 +400,18 @@ const srow = (r, i) => `<button class="ghost item tleft" style="width:100%" data
   ${r.img ? `<img class="thumb" src="${esc(r.img)}" alt="" loading="lazy">` : `<span class="thumb ph">${catArt(r.cat, 44)}</span>`}
   <span class="grow"><span class="name">${esc(r.name)}</span><div class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</div>
   ${r.offer ? `<span class="tag warn">${esc(r.offer)}</span>` : ''}</span>
-  <span class="num"><b>${eur(r.price)}</b>${r.ref_price ? `<br><span class="mute">${eur(r.ref_price)} ${unitLabel(r.ref_unit)}</span>` : ''}</span></button>`;
+  <span class="num">${rowPrice(r)}</span></button>`;
+function rowPrice(r) {
+  const mode = priceMode(r);
+  if (mode === 'kg' && r.ref_price && r.ref_unit !== 'ud') {
+    const whole = r.amount === 1 && r.unit === r.ref_unit;
+    return `<b>${eur(r.ref_price)}</b> <small>${unitLabel(r.ref_unit)}</small>${whole ? '' : `<br><span class="mute">${eur(r.price)} ${r.unit === 'ud' || /pieza/i.test(r.name) ? 'la pieza' : 'el envase'}</span>`}`;
+  }
+  if (mode === 'docena' && r.ref_unit === 'ud' && r.ref_price) return `<b>${eur(r.price)}</b><br><span class="mute">${eur(r.ref_price * 12)} €/docena</span>`;
+  // Packs de bebida (latas, botellas de agua…): también el precio de cada una.
+  const k = mode === 'unit' || (r.cat === 'Bebidas' && /pack|\d\s*x\s*\d/i.test(r.name)) ? packUnits(r) : 1;
+  return `<b>${eur(r.price)}</b>${k > 1 ? `<br><span class="mute">${eur(r.price / k)} €/${canWord(r, k)}</span>` : ''}`;
+}
 async function runStoreSearch() {
   const box = $('#storeRes'), q = $('#storeQ')?.value || '';
   if (!box) return;
@@ -400,8 +447,11 @@ function pickStore(r) {
   // Nuevo producto desde la tienda (si ya existe uno con ese código de barras, se vincula a ese).
   const ex = validEan(r.ean) && findByEan(r.ean);
   if (ex) return linkStore(ex.id, r);
-  openDlg(prodForm({id: '', name: r.name.replace(/\s·\s.*$/, ''), brand: r.brand || '', cat: CAT_NAMES.includes(r.cat) ? r.cat : 'Otros',
-    amount: r.amount, unit: r.unit, ean: validEan(r.ean) ? r.ean : '', img: r.img || ''}));
+  const mode = priceMode(r), k = mode === 'unit' ? packUnits(r) : 1;
+  // Fruta y fresco: 1 kg; lata/botellín de un pack: el tamaño de una; resto: el envase tal cual.
+  const size = mode === 'kg' && r.ref_unit !== 'ud' ? {amount: 1, unit: r.ref_unit} : {amount: Math.round(r.amount / k * 1000) / 1000, unit: r.unit};
+  openDlg(prodForm({id: '', name: r.name.replace(/\s·\s.*$/, '').replace(/\s+pack\s*\d+\s*x.*$/i, ''), brand: r.brand || '', cat: CAT_NAMES.includes(r.cat) ? r.cat : 'Otros',
+    ...size, ean: validEan(r.ean) && k === 1 ? r.ean : '', img: r.img || ''}));
   $('#offMsg').textContent = `Datos de ${store(r.sid).name}. Mejor un nombre genérico ("Leche entera") para comparar entre marcas: luego podrás vincularlo también con las otras tiendas.`;
   afterSave = pid => linkStore(pid, r);
 }
@@ -768,7 +818,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.5</p>`;
+    <p class="mute">SuperCompara · versión 0.5.1</p>`;
 }
 
 /* ---------- Cuenta ---------- */

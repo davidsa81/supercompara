@@ -41,11 +41,24 @@ export function refUnit(label: string): [string, number] {
 }
 
 // Categoría de la app a partir del nombre de la categoría de la tienda (y del producto si hace falta).
+// Secciones de Mercadona → categoría de la app (más fiable que adivinar por palabras).
+const MC_TOP: Record<string, string> = {
+  "Aceite, especias y salsas": "Despensa", "Agua y refrescos": "Bebidas", "Aperitivos": "Despensa",
+  "Arroz, legumbres y pasta": "Despensa", "Azúcar, caramelos y chocolate": "Despensa", "Bebé": "Bebé y mascotas",
+  "Bodega": "Bebidas", "Cacao, café e infusiones": "Despensa", "Carne": "Carne y pescado", "Cereales y galletas": "Despensa",
+  "Congelados": "Congelados", "Conservas, caldos y cremas": "Despensa", "Cuidado del cabello": "Higiene",
+  "Cuidado facial y corporal": "Higiene", "Fitoterapia y parafarmacia": "Higiene", "Fruta y verdura": "Frutas y verduras",
+  "Huevos, leche y mantequilla": "Lácteos y huevos", "Limpieza y hogar": "Limpieza", "Maquillaje": "Higiene",
+  "Marisco y pescado": "Carne y pescado", "Mascotas": "Bebé y mascotas", "Panadería y pastelería": "Panadería",
+  "Pizzas y platos preparados": "Otros", "Postres y yogures": "Lácteos y huevos", "Zumos": "Bebidas",
+};
 const CAT_RULES: [RegExp, string][] = [
   [/\bbebe|pañal|toallita|mascota|perro|gato|infantil|potito/, "Bebé y mascotas"],
   [/higiene|cuidado|facial|corporal|cabello|maquillaje|perfum|colonia|parafarmacia|fitoterapia|afeitado|bucal|dental|dient|cepillo|desodorante|champ|\bgel\b|compresa|tampon|pañuelo|crema|jabon de manos/, "Higiene"],
   [/limpieza|hogar|detergente|suavizante|lejia|friegasuelos|papel higienico|papel de cocina|servilleta|droguer|lavavajillas|insecticida|bolsas de basura|estropajo/, "Limpieza"],
   [/congelad|helad/, "Congelados"],
+  [/zumo|nectar|smoothie/, "Bebidas"],
+  [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de/, "Despensa"],
   [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|manzana|naranja|limon|uva\b|pera\b|melon|sandia/, "Frutas y verduras"],
   [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza/, "Carne y pescado"],
   [/leche|lacteo|yogur|queso|huevo|mantequilla|postre|nata|kefir|batido/, "Lácteos y huevos"],
@@ -60,6 +73,27 @@ export function guessCat(...texts: string[]) {
     for (const [re, c] of CAT_RULES) if (re.test(n)) return c;
   }
   return "Otros";
+}
+
+// Tamaño escrito en el nombre ("250 Gr", "1 L", "33 cl", "pack 12 x 33 cl") → [cantidad, kg|l]. Las tiendas redondean
+// el precio por kg/L, así que el tamaño calculado sale aproximado (4,857 L en vez de 5 L): si el nombre lo dice, manda el nombre.
+export function sizeFromName(name: string): [number, string] | null {
+  const n = norm(name).replace(/(\d),(\d)/g, "$1.$2");
+  const m = n.match(/(?:(\d+)\s*x\s*)?(\d+(?:\.\d+)?)\s*(kg|kilos?|grs?|g|gramos|l|lt|litros?|ml|cl)\b/);
+  if (!m) return null;
+  const k = m[1] ? +m[1] : 1, v = +m[2], u = m[3];
+  const [amount, unit] = /^k/.test(u) ? [v, "kg"] : /^g/.test(u) ? [v / 1000, "kg"] : u === "ml" ? [v / 1000, "l"] : u === "cl" ? [v / 100, "l"] : [v, "l"];
+  return amount > 0 ? [r3(amount * k), unit] : null;
+}
+function fixSize(name: string, amount: number, unit: string): number {
+  if (unit === "ud") {
+    // "25 Lv", "40 cápsulas", "6 unidades": si el nombre lo dice, manda el nombre; si no, se redondea (45,364 → 45).
+    const m = norm(name).match(/(\d+)\s*(lv|lavados|uds?|unidades|dosis|capsulas|rollos|bolsitas)\b/);
+    if (m && Math.abs(+m[1] - amount) / amount < 0.25) return +m[1];
+    return amount > 1.5 ? Math.round(amount) : amount;
+  }
+  const s = sizeFromName(name);
+  return s && s[1] === unit && Math.abs(s[0] - amount) / amount < 0.25 ? s[0] : amount;
 }
 
 export type Row = {
@@ -87,7 +121,9 @@ export function mercadonaRows(cat: any, topName: string): Row[] {
         price, ref_price: num(pi.bulk_price) || r3(price / amount), ref_unit: unit, amount, unit,
         img: String(p.thumbnail ?? ""), url: String(p.share_url ?? ""),
         offer: prev > price ? `Antes ${prev.toFixed(2).replace(".", ",")} €` : "",
-        cat: guessCat(sub.name, topName, cat.name, name), search: norm(name),
+        cat: topName === "Charcutería y quesos" ? (/queso/i.test(sub.name + name) ? "Lácteos y huevos" : "Carne y pescado")
+          : MC_TOP[topName] ?? guessCat(sub.name, cat.name, name),
+        search: norm(name),
         seen_at: now, updated_at: now,
       });
     }
@@ -108,14 +144,16 @@ export function consumRows(page: any): Row[] {
     const [unit, factor] = refUnit(p.priceData?.unitPriceUnitType ?? "");
     const per = num(cur?.centUnitAmount);
     const weighed = p.productType === 2;  // a granel: se vende por kg
-    const amount = weighed ? 1 : per > 0 ? r3((price / per) * factor) : 1;
+    const desc = String(pd.description || pd.name || "").trim();
+    const amount = weighed ? 1 : per > 0 ? fixSize(desc, r3((price / per) * factor), unit) : 1;
     const offers = (p.offers ?? []).map((o: any) => {
       const pack = String(o.longDescription ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
       return o.shortDescription === "Oferta Pack" && pack ? pack : String(o.shortDescription ?? "");
     }).filter((t: string) => t && !/cheque regalo/i.test(t));
     if (cur === off) offers.unshift(`Antes ${num(base?.centAmount).toFixed(2).replace(".", ",")} €`);
     const brand = String(pd.brand?.name ?? "").trim();
-    const name = String(pd.description || pd.name || "").trim();
+    // productType 3: fruta o verdura que se vende por piezas, a precio aproximado.
+    const name = desc + (p.productType === 3 ? " · Pieza aprox." : "");
     const cats = (p.categories ?? []).map((c: any) => c.name).join(" ");
     out.push({
       sid: "consum", ext_id: String(p.code ?? p.id), name, brand, ean: String(p.ean ?? ""),
@@ -136,7 +174,7 @@ export function diaRows(page: any): Row[] {
     if (!(price > 0)) continue;
     const [unit, factor] = refUnit(pr.measure_unit ?? "");
     const per = num(pr.price_per_unit);
-    const amount = per > 0 ? r3((price / per) * factor) : 1;
+    const amount = per > 0 ? fixSize(String(p.display_name ?? ""), r3((price / per) * factor), unit) : 1;
     const offer = [
       pr.is_promo_price && num(pr.strikethrough_price) > price ? `Antes ${num(pr.strikethrough_price).toFixed(2).replace(".", ",")} €` : "",
       pr.is_club_price ? "Precio Club Dia" : "",

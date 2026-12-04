@@ -622,11 +622,24 @@ export function refUnit(label: string): [string, number] {
 }
 
 // Categoría de la app a partir del nombre de la categoría de la tienda (y del producto si hace falta).
+// Secciones de Mercadona → categoría de la app (más fiable que adivinar por palabras).
+const MC_TOP: Record&lt;string, string&gt; = {
+  &quot;Aceite, especias y salsas&quot;: &quot;Despensa&quot;, &quot;Agua y refrescos&quot;: &quot;Bebidas&quot;, &quot;Aperitivos&quot;: &quot;Despensa&quot;,
+  &quot;Arroz, legumbres y pasta&quot;: &quot;Despensa&quot;, &quot;Azúcar, caramelos y chocolate&quot;: &quot;Despensa&quot;, &quot;Bebé&quot;: &quot;Bebé y mascotas&quot;,
+  &quot;Bodega&quot;: &quot;Bebidas&quot;, &quot;Cacao, café e infusiones&quot;: &quot;Despensa&quot;, &quot;Carne&quot;: &quot;Carne y pescado&quot;, &quot;Cereales y galletas&quot;: &quot;Despensa&quot;,
+  &quot;Congelados&quot;: &quot;Congelados&quot;, &quot;Conservas, caldos y cremas&quot;: &quot;Despensa&quot;, &quot;Cuidado del cabello&quot;: &quot;Higiene&quot;,
+  &quot;Cuidado facial y corporal&quot;: &quot;Higiene&quot;, &quot;Fitoterapia y parafarmacia&quot;: &quot;Higiene&quot;, &quot;Fruta y verdura&quot;: &quot;Frutas y verduras&quot;,
+  &quot;Huevos, leche y mantequilla&quot;: &quot;Lácteos y huevos&quot;, &quot;Limpieza y hogar&quot;: &quot;Limpieza&quot;, &quot;Maquillaje&quot;: &quot;Higiene&quot;,
+  &quot;Marisco y pescado&quot;: &quot;Carne y pescado&quot;, &quot;Mascotas&quot;: &quot;Bebé y mascotas&quot;, &quot;Panadería y pastelería&quot;: &quot;Panadería&quot;,
+  &quot;Pizzas y platos preparados&quot;: &quot;Otros&quot;, &quot;Postres y yogures&quot;: &quot;Lácteos y huevos&quot;, &quot;Zumos&quot;: &quot;Bebidas&quot;,
+};
 const CAT_RULES: [RegExp, string][] = [
   [/\bbebe|pañal|toallita|mascota|perro|gato|infantil|potito/, &quot;Bebé y mascotas&quot;],
   [/higiene|cuidado|facial|corporal|cabello|maquillaje|perfum|colonia|parafarmacia|fitoterapia|afeitado|bucal|dental|dient|cepillo|desodorante|champ|\bgel\b|compresa|tampon|pañuelo|crema|jabon de manos/, &quot;Higiene&quot;],
   [/limpieza|hogar|detergente|suavizante|lejia|friegasuelos|papel higienico|papel de cocina|servilleta|droguer|lavavajillas|insecticida|bolsas de basura|estropajo/, &quot;Limpieza&quot;],
   [/congelad|helad/, &quot;Congelados&quot;],
+  [/zumo|nectar|smoothie/, &quot;Bebidas&quot;],
+  [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de/, &quot;Despensa&quot;],
   [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|manzana|naranja|limon|uva\b|pera\b|melon|sandia/, &quot;Frutas y verduras&quot;],
   [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza/, &quot;Carne y pescado&quot;],
   [/leche|lacteo|yogur|queso|huevo|mantequilla|postre|nata|kefir|batido/, &quot;Lácteos y huevos&quot;],
@@ -641,6 +654,27 @@ export function guessCat(...texts: string[]) {
     for (const [re, c] of CAT_RULES) if (re.test(n)) return c;
   }
   return &quot;Otros&quot;;
+}
+
+// Tamaño escrito en el nombre (&quot;250 Gr&quot;, &quot;1 L&quot;, &quot;33 cl&quot;, &quot;pack 12 x 33 cl&quot;) → [cantidad, kg|l]. Las tiendas redondean
+// el precio por kg/L, así que el tamaño calculado sale aproximado (4,857 L en vez de 5 L): si el nombre lo dice, manda el nombre.
+export function sizeFromName(name: string): [number, string] | null {
+  const n = norm(name).replace(/(\d),(\d)/g, &quot;$1.$2&quot;);
+  const m = n.match(/(?:(\d+)\s*x\s*)?(\d+(?:\.\d+)?)\s*(kg|kilos?|grs?|g|gramos|l|lt|litros?|ml|cl)\b/);
+  if (!m) return null;
+  const k = m[1] ? +m[1] : 1, v = +m[2], u = m[3];
+  const [amount, unit] = /^k/.test(u) ? [v, &quot;kg&quot;] : /^g/.test(u) ? [v / 1000, &quot;kg&quot;] : u === &quot;ml&quot; ? [v / 1000, &quot;l&quot;] : u === &quot;cl&quot; ? [v / 100, &quot;l&quot;] : [v, &quot;l&quot;];
+  return amount &gt; 0 ? [r3(amount * k), unit] : null;
+}
+function fixSize(name: string, amount: number, unit: string): number {
+  if (unit === &quot;ud&quot;) {
+    // &quot;25 Lv&quot;, &quot;40 cápsulas&quot;, &quot;6 unidades&quot;: si el nombre lo dice, manda el nombre; si no, se redondea (45,364 → 45).
+    const m = norm(name).match(/(\d+)\s*(lv|lavados|uds?|unidades|dosis|capsulas|rollos|bolsitas)\b/);
+    if (m &amp;&amp; Math.abs(+m[1] - amount) / amount &lt; 0.25) return +m[1];
+    return amount &gt; 1.5 ? Math.round(amount) : amount;
+  }
+  const s = sizeFromName(name);
+  return s &amp;&amp; s[1] === unit &amp;&amp; Math.abs(s[0] - amount) / amount &lt; 0.25 ? s[0] : amount;
 }
 
 export type Row = {
@@ -668,7 +702,9 @@ export function mercadonaRows(cat: any, topName: string): Row[] {
         price, ref_price: num(pi.bulk_price) || r3(price / amount), ref_unit: unit, amount, unit,
         img: String(p.thumbnail ?? &quot;&quot;), url: String(p.share_url ?? &quot;&quot;),
         offer: prev &gt; price ? `Antes ${prev.toFixed(2).replace(&quot;.&quot;, &quot;,&quot;)} €` : &quot;&quot;,
-        cat: guessCat(sub.name, topName, cat.name, name), search: norm(name),
+        cat: topName === &quot;Charcutería y quesos&quot; ? (/queso/i.test(sub.name + name) ? &quot;Lácteos y huevos&quot; : &quot;Carne y pescado&quot;)
+          : MC_TOP[topName] ?? guessCat(sub.name, cat.name, name),
+        search: norm(name),
         seen_at: now, updated_at: now,
       });
     }
@@ -689,14 +725,16 @@ export function consumRows(page: any): Row[] {
     const [unit, factor] = refUnit(p.priceData?.unitPriceUnitType ?? &quot;&quot;);
     const per = num(cur?.centUnitAmount);
     const weighed = p.productType === 2;  // a granel: se vende por kg
-    const amount = weighed ? 1 : per &gt; 0 ? r3((price / per) * factor) : 1;
+    const desc = String(pd.description || pd.name || &quot;&quot;).trim();
+    const amount = weighed ? 1 : per &gt; 0 ? fixSize(desc, r3((price / per) * factor), unit) : 1;
     const offers = (p.offers ?? []).map((o: any) =&gt; {
       const pack = String(o.longDescription ?? &quot;&quot;).replace(/&lt;[^&gt;]+&gt;/g, &quot; &quot;).replace(/\s+/g, &quot; &quot;).trim();
       return o.shortDescription === &quot;Oferta Pack&quot; &amp;&amp; pack ? pack : String(o.shortDescription ?? &quot;&quot;);
     }).filter((t: string) =&gt; t &amp;&amp; !/cheque regalo/i.test(t));
     if (cur === off) offers.unshift(`Antes ${num(base?.centAmount).toFixed(2).replace(&quot;.&quot;, &quot;,&quot;)} €`);
     const brand = String(pd.brand?.name ?? &quot;&quot;).trim();
-    const name = String(pd.description || pd.name || &quot;&quot;).trim();
+    // productType 3: fruta o verdura que se vende por piezas, a precio aproximado.
+    const name = desc + (p.productType === 3 ? &quot; · Pieza aprox.&quot; : &quot;&quot;);
     const cats = (p.categories ?? []).map((c: any) =&gt; c.name).join(&quot; &quot;);
     out.push({
       sid: &quot;consum&quot;, ext_id: String(p.code ?? p.id), name, brand, ean: String(p.ean ?? &quot;&quot;),
@@ -717,7 +755,7 @@ export function diaRows(page: any): Row[] {
     if (!(price &gt; 0)) continue;
     const [unit, factor] = refUnit(pr.measure_unit ?? &quot;&quot;);
     const per = num(pr.price_per_unit);
-    const amount = per &gt; 0 ? r3((price / per) * factor) : 1;
+    const amount = per &gt; 0 ? fixSize(String(p.display_name ?? &quot;&quot;), r3((price / per) * factor), unit) : 1;
     const offer = [
       pr.is_promo_price &amp;&amp; num(pr.strikethrough_price) &gt; price ? `Antes ${num(pr.strikethrough_price).toFixed(2).replace(&quot;.&quot;, &quot;,&quot;)} €` : &quot;&quot;,
       pr.is_club_price ? &quot;Precio Club Dia&quot; : &quot;&quot;,
