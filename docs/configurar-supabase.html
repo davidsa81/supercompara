@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configurar Supabase</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: guía práctica, paso a paso, como una hoja de instrucciones de montaje.
+   IDEA: la hoja de instrucciones numerada que viene en la caja.
+   PICTURE: la propia lista de pasos con su número grande colgado a la izquierda.
+   COLOUR and TYPE: blanco, tinta, rojo SuperCompara #d7262e; Archivo ancho para títulos y números.
+   LAYOUT: una columna de 720px, pasos con número a la izquierda, código plegable con botón Copiar. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#121212);--ink:light-dark(#141414,#efefea);--mute:light-dark(#5f5f5a,#a3a39c);--line:light-dark(#e4e2da,#2e2e2b);--soft:light-dark(#f6f5f1,#1c1c1c);--red:#d7262e;--warn:light-dark(#fde8e8,#3a1616)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Archivo,system-ui,sans-serif;overflow-x:clip}
+header{background:var(--red);color:#fff;padding:28px max(5vw,16px) 24px}
+header h1{margin:0 auto;max-width:720px;font-size:clamp(30px,7vw,46px);line-height:1.05;font-stretch:118%;font-weight:800;text-wrap:balance}
+header p{margin:10px auto 0;max-width:720px;opacity:.92}
+main{max-width:720px;margin:0 auto;padding:12px max(5vw,16px) 48px}
+.step{display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;padding:22px 0;border-bottom:1px solid var(--line)}
+.n{font-size:44px;font-weight:800;font-stretch:120%;color:var(--red);line-height:1}
+h2{margin:2px 0 8px;font-size:22px;line-height:1.2}
+ol,ul{padding-left:20px;margin:6px 0}li{margin:4px 0}
+code{background:var(--soft);padding:1px 6px;border-radius:5px;font-size:14px;overflow-wrap:anywhere}
+.note{background:var(--soft);border-radius:10px;padding:10px 12px;font-size:15px;margin:10px 0}
+.warn{background:var(--warn)}
+details{border:1px solid var(--line);border-radius:12px;margin:12px 0;overflow:hidden}
+summary{padding:12px 14px;cursor:pointer;font-weight:700;display:flex;align-items:center;gap:10px;min-height:48px}
+summary span{flex:1}
+pre{margin:0;padding:12px 14px;background:var(--soft);overflow-x:auto;font-size:12.5px;line-height:1.45;max-height:420px}
+button{font:inherit;font-size:15px;min-height:44px;padding:8px 16px;border-radius:10px;border:0;background:var(--red);color:#fff;font-weight:700;cursor:pointer}
+button:focus-visible{outline:3px solid #f5a623;outline-offset:2px}
+.copybar{display:flex;gap:10px;align-items:center;padding:10px 14px;border-top:1px solid var(--line)}
+.ok{color:var(--mute);font-size:14px}
+@media(max-width:520px){.step{grid-template-columns:36px minmax(0,1fr);gap:10px}.n{font-size:32px}}
+</style></head><body>
+<header><h1>Conectar SuperCompara a Supabase</h1><p>Unos 15 minutos, todo desde el navegador. Sigue los pasos en orden.</p></header>
+<main>
+
+<section class="step"><div class="n">1</div><div>
+<h2>Crear el proyecto</h2>
+<ol><li>Entra en <a href="https://supabase.com/dashboard">supabase.com/dashboard</a> y pulsa <b>New project</b>.</li>
+<li>Nombre: <code>supercompara</code>. Región: <b>Central EU (Frankfurt)</b> o <b>West EU (Paris)</b>.</li>
+<li>Guarda la contraseña de la base de datos en un sitio seguro. No hace falta pasármela.</li></ol>
+</div></section>
+
+<section class="step"><div class="n">2</div><div>
+<h2>Crear las tablas</h2>
+<ol><li>Menú izquierdo → <b>SQL Editor</b> → <b>New query</b>.</li>
+<li>Pulsa <b>Copiar</b> aquí abajo, pega en el editor y pulsa <b>Run</b>.</li>
+<li>Debe terminar con <i>"Success. No rows returned"</i>. Se puede ejecutar más de una vez sin problema.</li></ol>
+<details><summary><span>schema.sql (código de la base de datos)</span></summary><pre id="c-sql">-- SuperCompara · esquema de base de datos para Supabase
+-- Pégalo entero en Supabase → SQL Editor → New query → Run. Se puede ejecutar más de una vez.
+
+-- ---------- Perfiles (uno por cuenta) ----------
+create table if not exists public.profiles (
+  id uuid primary key references auth.users on delete cascade,
+  name text not null default &#x27;&#x27;,
+  home text not null default &#x27;consum&#x27;,
+  cp text not null default &#x27;&#x27;,
+  plan text not null default &#x27;free&#x27; check (plan in (&#x27;free&#x27;, &#x27;premium&#x27;)),
+  premium_until timestamptz,
+  is_admin boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = &#x27;&#x27; as $$
+begin
+  insert into public.profiles (id, name)
+  values (new.id, coalesce(new.raw_user_meta_data -&gt;&gt; &#x27;name&#x27;, split_part(new.email, &#x27;@&#x27;, 1)))
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = &#x27;&#x27; as $$
+  select coalesce((select is_admin from public.profiles where id = auth.uid()), false)
+$$;
+
+-- ---------- Catálogo y precios (compartidos entre todos los usuarios) ----------
+create table if not exists public.products (
+  id text primary key,
+  name text not null,
+  brand text not null default &#x27;&#x27;,
+  cat text not null default &#x27;Otros&#x27;,
+  amount numeric not null default 1,
+  unit text not null default &#x27;ud&#x27;,
+  ean text not null default &#x27;&#x27;,
+  img text not null default &#x27;&#x27;,
+  created_by uuid default auth.uid() references auth.users on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists products_ean on public.products (ean) where ean &lt;&gt; &#x27;&#x27;;
+
+create table if not exists public.prices (
+  id text primary key,
+  pid text not null references public.products on delete cascade,
+  sid text not null,
+  price numeric not null check (price &gt; 0 and price &lt; 10000),
+  amount numeric not null default 1,
+  unit text not null default &#x27;ud&#x27;,
+  brand text not null default &#x27;&#x27;,
+  ean text not null default &#x27;&#x27;,
+  date date not null default current_date,
+  offer text not null default &#x27;&#x27;,
+  created_by uuid default auth.uid() references auth.users on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists prices_pid_sid_date on public.prices (pid, sid, date desc);
+
+-- Texto del ticket → producto (por tienda). Se aprende de las revisiones de todos.
+create table if not exists public.aliases (
+  key text primary key,
+  pid text not null references public.products on delete cascade,
+  created_by uuid default auth.uid() references auth.users on delete set null,
+  updated_at timestamptz not null default now()
+);
+
+-- ---------- Datos personales (cada usuario solo ve los suyos) ----------
+create table if not exists public.list_items (
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  pid text not null references public.products on delete cascade,
+  qty numeric not null default 1,
+  done boolean not null default false,
+  primary key (user_id, pid)
+);
+
+create table if not exists public.tickets (
+  id text primary key,
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  sid text not null,
+  date date not null,
+  total numeric not null default 0,
+  lines jsonb not null default &#x27;[]&#x27;,
+  created_at timestamptz not null default now()
+);
+create index if not exists tickets_user_date on public.tickets (user_id, date desc);
+
+-- Registro de cada lectura de ticket con IA (para el límite mensual y para ver el coste real).
+create table if not exists public.ai_usage (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users on delete cascade,
+  model text not null,
+  input_tokens int not null default 0,
+  output_tokens int not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists ai_usage_user_date on public.ai_usage (user_id, created_at desc);
+
+-- ---------- Seguridad (Row Level Security) ----------
+alter table public.profiles enable row level security;
+alter table public.products enable row level security;
+alter table public.prices enable row level security;
+alter table public.aliases enable row level security;
+alter table public.list_items enable row level security;
+alter table public.tickets enable row level security;
+alter table public.ai_usage enable row level security;
+
+-- Nadie sin cuenta puede leer ni escribir nada.
+revoke all on public.profiles, public.products, public.prices, public.aliases, public.list_items, public.tickets, public.ai_usage from anon;
+
+-- Perfil: cada uno lee el suyo y solo puede cambiar nombre, súper habitual y código postal (nunca el plan).
+drop policy if exists &quot;perfil propio&quot; on public.profiles;
+create policy &quot;perfil propio&quot; on public.profiles for select to authenticated using (id = auth.uid() or public.is_admin());
+drop policy if exists &quot;editar perfil propio&quot; on public.profiles;
+create policy &quot;editar perfil propio&quot; on public.profiles for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+revoke insert, update, delete on public.profiles from authenticated;
+grant update (name, home, cp) on public.profiles to authenticated;
+
+-- Catálogo, precios y alias: todos leen; cada uno añade; solo el autor (o un admin) cambia o borra.
+do $$
+declare t text;
+begin
+  foreach t in array array[&#x27;products&#x27;, &#x27;prices&#x27;, &#x27;aliases&#x27;] loop
+    execute format(&#x27;drop policy if exists &quot;leer&quot; on public.%I&#x27;, t);
+    execute format(&#x27;create policy &quot;leer&quot; on public.%I for select to authenticated using (true)&#x27;, t);
+    execute format(&#x27;drop policy if exists &quot;añadir&quot; on public.%I&#x27;, t);
+    execute format(&#x27;create policy &quot;añadir&quot; on public.%I for insert to authenticated with check (created_by = auth.uid())&#x27;, t);
+    execute format(&#x27;drop policy if exists &quot;cambiar&quot; on public.%I&#x27;, t);
+    execute format(&#x27;create policy &quot;cambiar&quot; on public.%I for update to authenticated using (created_by = auth.uid() or public.is_admin())&#x27;, t);
+    execute format(&#x27;drop policy if exists &quot;borrar&quot; on public.%I&#x27;, t);
+    execute format(&#x27;create policy &quot;borrar&quot; on public.%I for delete to authenticated using (created_by = auth.uid() or public.is_admin())&#x27;, t);
+  end loop;
+end $$;
+-- Un alias puede corregirlo cualquiera (si otro usuario lo relacionó mal).
+drop policy if exists &quot;cambiar&quot; on public.aliases;
+create policy &quot;cambiar&quot; on public.aliases for update to authenticated using (true) with check (created_by = auth.uid());
+
+-- Lista y tickets: solo los propios.
+drop policy if exists &quot;propios&quot; on public.list_items;
+create policy &quot;propios&quot; on public.list_items for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists &quot;propios&quot; on public.tickets;
+create policy &quot;propios&quot; on public.tickets for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Uso de IA: cada uno ve el suyo; solo el servidor (función scan-ticket) escribe.
+drop policy if exists &quot;ver uso propio&quot; on public.ai_usage;
+create policy &quot;ver uso propio&quot; on public.ai_usage for select to authenticated using (user_id = auth.uid());
+revoke insert, update, delete on public.ai_usage from authenticated;
+
+-- ---------- Fotos de productos ----------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (&#x27;product-images&#x27;, &#x27;product-images&#x27;, true, 1048576, array[&#x27;image/jpeg&#x27;, &#x27;image/png&#x27;, &#x27;image/webp&#x27;])
+on conflict (id) do nothing;
+
+drop policy if exists &quot;subir fotos&quot; on storage.objects;
+create policy &quot;subir fotos&quot; on storage.objects for insert to authenticated with check (bucket_id = &#x27;product-images&#x27;);
+drop policy if exists &quot;cambiar fotos propias&quot; on storage.objects;
+create policy &quot;cambiar fotos propias&quot; on storage.objects for update to authenticated using (bucket_id = &#x27;product-images&#x27; and owner = auth.uid());
+</pre>
+<div class="copybar"><button data-copy="c-sql">Copiar SQL</button><span class="ok" aria-live="polite"></span></div></details>
+</div></section>
+
+<section class="step"><div class="n">3</div><div>
+<h2>Configurar el acceso por email</h2>
+<ol><li><b>Authentication → URL Configuration</b>:
+<ul><li><b>Site URL</b>: <code>https://davidsa81.github.io/supercompara/</code></li>
+<li><b>Redirect URLs</b> → Add URL: <code>https://davidsa81.github.io/supercompara/**</code></li></ul></li>
+<li><b>Authentication → Sign In / Providers → Email</b>: activado y con <b>Confirm email</b> activado.</li></ol>
+<p class="note">El email de serie de Supabase solo envía unos pocos correos por hora. Para la familia sobra; para publicarla habrá que conectar un servicio de correo.</p>
+</div></section>
+
+<section class="step"><div class="n">4</div><div>
+<h2>Clave de la IA (Anthropic)</h2>
+<ol><li>En <a href="https://console.anthropic.com">console.anthropic.com</a> crea una cuenta, añade saldo (5–10 € para empezar) y crea una <b>API key</b>.</li>
+<li>En <b>Settings → Limits</b> pon un <b>límite de gasto mensual</b>, por ejemplo 10 €.</li></ol>
+<p class="note warn">Esta clave <b>no me la pases</b> ni la pongas en la app: va como secreto en Supabase (paso 5).</p>
+</div></section>
+
+<section class="step"><div class="n">5</div><div>
+<h2>Función que lee los tickets</h2>
+<ol><li>Menú izquierdo → <b>Edge Functions</b> → <b>Deploy a new function</b> → <b>Via Editor</b>.</li>
+<li>Nombre de la función: <code>scan-ticket</code> (exactamente así).</li>
+<li>Borra el código de ejemplo, pulsa <b>Copiar</b> aquí abajo, pégalo y pulsa <b>Deploy function</b>.</li>
+<li><b>Edge Functions → Secrets</b> → <b>Add new secret</b>: nombre <code>ANTHROPIC_API_KEY</code>, valor la clave del paso 4.</li></ol>
+<details><summary><span>index.ts (código de la función)</span></summary><pre id="c-fn">// SuperCompara · función &quot;scan-ticket&quot; (Supabase Edge Function)
+// Lee un ticket (fotos o PDF) con Claude y devuelve sus líneas en JSON.
+// La clave de Anthropic vive aquí, como secreto del servidor: nunca llega al móvil.
+//
+// Secretos (Supabase → Edge Functions → Secrets):
+//   ANTHROPIC_API_KEY        obligatorio
+//   ANTHROPIC_MODEL          opcional, por defecto claude-opus-5-5
+//   FREE_SCANS_PER_MONTH     opcional, por defecto 3
+//   PREMIUM_SCANS_PER_MONTH  opcional, por defecto 100 (uso razonable, para controlar el coste)
+
+import Anthropic from &quot;npm:@anthropic-ai/sdk@1.11.0&quot;;
+import { createClient } from &quot;npm:@supabase/supabase-js@2.119.2&quot;;
+
+const CORS = {
+  &quot;Access-Control-Allow-Origin&quot;: &quot;*&quot;,
+  &quot;Access-Control-Allow-Headers&quot;: &quot;authorization, x-client-info, apikey, content-type&quot;,
+  &quot;Access-Control-Allow-Methods&quot;: &quot;POST, OPTIONS&quot;,
+};
+const json = (body: unknown, status = 200) =&gt;
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, &quot;Content-Type&quot;: &quot;application/json&quot; } });
+
+const STORES = [&quot;mercadona&quot;, &quot;consum&quot;, &quot;carrefour&quot;, &quot;lidl&quot;, &quot;aldi&quot;, &quot;dia&quot;, &quot;alcampo&quot;, &quot;eroski&quot;, &quot;supercor&quot;, &quot;otro&quot;];
+const CATS = [&quot;Frutas y verduras&quot;, &quot;Carne y pescado&quot;, &quot;Lácteos y huevos&quot;, &quot;Panadería&quot;, &quot;Despensa&quot;, &quot;Bebidas&quot;, &quot;Congelados&quot;, &quot;Limpieza&quot;, &quot;Higiene&quot;, &quot;Bebé y mascotas&quot;, &quot;Otros&quot;];
+const UNITS = [&quot;ud&quot;, &quot;kg&quot;, &quot;g&quot;, &quot;l&quot;, &quot;ml&quot;];
+
+const SCHEMA = {
+  type: &quot;object&quot;, additionalProperties: false, required: [&quot;store&quot;, &quot;store_name&quot;, &quot;date&quot;, &quot;total&quot;, &quot;lines&quot;],
+  properties: {
+    store: { type: &quot;string&quot;, enum: STORES },
+    store_name: { type: &quot;string&quot; },
+    date: { type: &quot;string&quot;, description: &quot;YYYY-MM-DD o cadena vacía&quot; },
+    total: { type: &quot;number&quot; },
+    lines: {
+      type: &quot;array&quot;, items: {
+        type: &quot;object&quot;, additionalProperties: false,
+        required: [&quot;raw&quot;, &quot;name&quot;, &quot;brand&quot;, &quot;category&quot;, &quot;qty&quot;, &quot;weighed&quot;, &quot;unit_price&quot;, &quot;total&quot;, &quot;amount&quot;, &quot;unit&quot;],
+        properties: {
+          raw: { type: &quot;string&quot; }, name: { type: &quot;string&quot; }, brand: { type: &quot;string&quot; },
+          category: { type: &quot;string&quot;, enum: CATS },
+          qty: { type: &quot;number&quot; }, weighed: { type: &quot;boolean&quot; }, unit_price: { type: &quot;number&quot; }, total: { type: &quot;number&quot; },
+          amount: { type: &quot;number&quot; }, unit: { type: &quot;string&quot;, enum: UNITS },
+        },
+      },
+    },
+  },
+};
+
+const PROMPT = `Es un ticket de compra de un supermercado español. Puede venir en varias imágenes: son capturas consecutivas del mismo ticket y suelen solaparse; cada producto debe aparecer UNA sola vez (no dupliques las líneas que se ven en dos imágenes).
+Extrae cada línea de producto:
+- raw: el texto del artículo tal cual aparece en el ticket.
+- name: nombre GENÉRICO en español, sin marca y sin abreviaturas, con mayúscula inicial (p. ej. &quot;L.CALC.ENT.CONSUM1L&quot; -&gt; &quot;Leche entera con calcio&quot;, &quot;TOM.FRITO CONSU.P-3&quot; -&gt; &quot;Tomate frito&quot;).
+- brand: marca si se deduce (Hacendado, Deliplus, Consum, Milbona, Gullón…); si no, &quot;&quot;.
+- qty: unidades compradas. Si la cantidad tiene decimales (p. ej. &quot;0,235&quot;) es un producto al peso: qty son los kg y weighed=true.
+- unit_price: precio de una unidad (o €/kg si weighed). total: importe de la línea.
+- amount y unit: tamaño del envase si se deduce (1L -&gt; 1 &quot;l&quot;, 500GR -&gt; 500 &quot;g&quot;, P6 o P-4 -&gt; 6 o 4 &quot;ud&quot; si es un pack); si no, 1 y &quot;ud&quot;. Para pesados: 1 y &quot;kg&quot;.
+- Si debajo de una línea aparece un descuento, réstalo del total de esa línea.
+- No incluyas totales, IVA, formas de pago, bolsas, ni líneas de puntos o &quot;Acumula al cheque&quot;.
+- store: cadena del supermercado (&quot;otro&quot; si no está en la lista). date: fecha del ticket en formato YYYY-MM-DD.`;
+
+const MAX_BYTES = 15_000_000;
+const IMG_TYPES = [&quot;image/jpeg&quot;, &quot;image/png&quot;, &quot;image/webp&quot;];
+
+Deno.serve(async (req) =&gt; {
+  if (req.method === &quot;OPTIONS&quot;) return new Response(&quot;ok&quot;, { headers: CORS });
+  if (req.method !== &quot;POST&quot;) return json({ error: &quot;method&quot; }, 405);
+
+  const url = Deno.env.get(&quot;SUPABASE_URL&quot;)!;
+  const admin = createClient(url, Deno.env.get(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;)!);
+
+  // 1. ¿Quién llama?
+  const token = (req.headers.get(&quot;Authorization&quot;) ?? &quot;&quot;).replace(/^Bearer\s+/i, &quot;&quot;);
+  const { data: auth } = await admin.auth.getUser(token);
+  const user = auth?.user;
+  if (!user) return json({ error: &quot;auth&quot;, message: &quot;Inicia sesión para escanear tickets.&quot; }, 401);
+
+  // 2. ¿Le quedan escaneos este mes?
+  const { data: prof } = await admin.from(&quot;profiles&quot;).select(&quot;plan, premium_until&quot;).eq(&quot;id&quot;, user.id).single();
+  const premium = prof?.plan === &quot;premium&quot; &amp;&amp; (!prof.premium_until || new Date(prof.premium_until) &gt; new Date());
+  const limit = Number(Deno.env.get(premium ? &quot;PREMIUM_SCANS_PER_MONTH&quot; : &quot;FREE_SCANS_PER_MONTH&quot;) ?? (premium ? 100 : 3));
+  const start = new Date(); start.setUTCDate(1); start.setUTCHours(0, 0, 0, 0);
+  const { count } = await admin.from(&quot;ai_usage&quot;).select(&quot;id&quot;, { count: &quot;exact&quot;, head: true })
+    .eq(&quot;user_id&quot;, user.id).gte(&quot;created_at&quot;, start.toISOString());
+  const used = count ?? 0;
+  if (used &gt;= limit) return json({ error: &quot;quota&quot;, used, limit, premium }, 402);
+
+  // 3. Validar lo que llega: hasta 6 imágenes o 1 PDF, en base64.
+  const body = await req.json().catch(() =&gt; null) as { files?: { type: string; data: string }[] } | null;
+  const files = Array.isArray(body?.files) ? body!.files : [];
+  if (!files.length || files.length &gt; 6) return json({ error: &quot;input&quot;, message: &quot;Envía entre 1 y 6 imágenes o un PDF.&quot; }, 400);
+  let bytes = 0;
+  const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = [];
+  for (const f of files) {
+    if (typeof f?.data !== &quot;string&quot;) return json({ error: &quot;input&quot; }, 400);
+    bytes += f.data.length * 0.75;
+    if (f.type === &quot;application/pdf&quot;) content.push({ type: &quot;document&quot;, source: { type: &quot;base64&quot;, media_type: &quot;application/pdf&quot;, data: f.data } });
+    else if (IMG_TYPES.includes(f.type)) content.push({ type: &quot;image&quot;, source: { type: &quot;base64&quot;, media_type: f.type as &quot;image/jpeg&quot;, data: f.data } });
+    else return json({ error: &quot;input&quot;, message: &quot;Formato no admitido.&quot; }, 400);
+  }
+  if (bytes &gt; MAX_BYTES) return json({ error: &quot;input&quot;, message: &quot;Archivos demasiado grandes.&quot; }, 413);
+  content.push({ type: &quot;text&quot;, text: PROMPT });
+
+  // 4. Leer el ticket con Claude.
+  const model = Deno.env.get(&quot;ANTHROPIC_MODEL&quot;) ?? &quot;claude-opus-5-5&quot;;
+  const client = new Anthropic({ apiKey: Deno.env.get(&quot;ANTHROPIC_API_KEY&quot;) });
+  const params: Record&lt;string, unknown&gt; = {
+    model, max_tokens: 16000,
+    output_config: { effort: &quot;medium&quot;, format: { type: &quot;json_schema&quot;, schema: SCHEMA } },
+    messages: [{ role: &quot;user&quot;, content }],
+  };
+  // Si el modelo rechaza la petición, la API la reintenta con otro (Haiku no lo admite).
+  if (!model.includes(&quot;haiku&quot;)) { params.betas = [&quot;server-side-fallback-2026-07-01&quot;]; params.fallbacks = &quot;default&quot;; }
+
+  let r;
+  try {
+    r = await client.beta.messages.create(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
+  } catch (e) {
+    if (e instanceof Anthropic.RateLimitError) return json({ error: &quot;busy&quot;, message: &quot;Servicio saturado, prueba en un minuto.&quot; }, 503);
+    if (e instanceof Anthropic.APIError) { console.error(&quot;anthropic&quot;, e.status, e.message); return json({ error: &quot;ai&quot;, message: &quot;Error del servicio de IA.&quot; }, 502); }
+    throw e;
+  }
+  if (r.stop_reason === &quot;refusal&quot;) return json({ error: &quot;ai&quot;, message: &quot;No se ha podido procesar este ticket.&quot; }, 422);
+  if (r.stop_reason === &quot;max_tokens&quot;) return json({ error: &quot;ai&quot;, message: &quot;Ticket demasiado largo.&quot; }, 422);
+  const text = r.content.find((b) =&gt; b.type === &quot;text&quot;);
+  let ticket;
+  try { ticket = JSON.parse(text &amp;&amp; &quot;text&quot; in text ? text.text : &quot;&quot;); }
+  catch { return json({ error: &quot;ai&quot;, message: &quot;Respuesta no válida.&quot; }, 502); }
+
+  // 5. Apuntar el uso (cuenta para el límite y permite ver el coste real).
+  await admin.from(&quot;ai_usage&quot;).insert({
+    user_id: user.id, model: r.model,
+    input_tokens: r.usage.input_tokens ?? 0, output_tokens: r.usage.output_tokens ?? 0,
+  });
+  return json({ ticket, used: used + 1, limit, premium });
+});
+</pre>
+<div class="copybar"><button data-copy="c-fn">Copiar código</button><span class="ok" aria-live="polite"></span></div></details>
+<p class="note">Secretos opcionales: <code>ANTHROPIC_MODEL</code> (por defecto <code>claude-opus-5-5</code>), <code>FREE_SCANS_PER_MONTH</code> (por defecto 3) y <code>PREMIUM_SCANS_PER_MONTH</code> (por defecto 100).</p>
+</div></section>
+
+<section class="step"><div class="n">6</div><div>
+<h2>Pásame estos dos datos</h2>
+<p>En <b>Project Settings → API Keys</b> (o el botón <b>Connect</b> de arriba):</p>
+<ul><li><b>Project URL</b>: algo como <code>https://abcdefgh.supabase.co</code></li>
+<li>La clave <b>anon</b> o <b>publishable</b>: empieza por <code>eyJ…</code> o <code>sb_publishable_…</code></li></ul>
+<p>Estas dos son públicas por diseño: van dentro de la app y la seguridad la ponen las reglas del paso 2.</p>
+<p class="note warn"><b>Nunca</b> me pases ni publiques la clave <b>service_role</b> ni la <b>secret</b> (<code>sb_secret_…</code>).</p>
+</div></section>
+
+<section class="step"><div class="n">+</div><div>
+<h2>Después, cuando lo necesites</h2>
+<p><b>Hacer Premium a alguien</b> (hasta que haya pagos): <b>Table Editor → profiles</b> → en su fila cambia <code>plan</code> a <code>premium</code>. Opcional: <code>premium_until</code> con la fecha de fin.</p>
+<p><b>Ver el coste real de la IA</b>: en el SQL Editor ejecuta:</p>
+<details open><summary><span>Consulta de uso</span></summary><pre id="c-use">select date_trunc(&#x27;month&#x27;, created_at) as mes, model, count(*) as tickets,
+       sum(input_tokens) as entrada, sum(output_tokens) as salida
+from ai_usage group by 1, 2 order by 1 desc;</pre>
+<div class="copybar"><button data-copy="c-use">Copiar consulta</button><span class="ok" aria-live="polite"></span></div></details>
+<p class="note">Precio por millón de tokens (entrada / salida): Opus 5.5 4 $ / 20 $ · Sonnet 5.5 2 $ / 10 $ · Haiku 5.5 0,10 $ / 0,50 $.</p>
+</div></section>
+</main>
+<script>{
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-copy]'); if (!b) return;
+  const pre = document.getElementById(b.dataset.copy), msg = b.nextElementSibling;
+  const done = t => { msg.textContent = t; setTimeout(() => msg.textContent = '', 3000); };
+  try { navigator.clipboard.writeText(pre.textContent).then(() => done('Copiado'), () => { sel(pre); done('Selecciona y copia a mano'); }); }
+  catch (er) { sel(pre); done('Selecciona y copia a mano'); }
+});
+function sel(el) { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+}</script>
+</body></html>
