@@ -260,13 +260,12 @@ create policy &quot;cambiar fotos propias&quot; on storage.objects for update to
 //   FREE_SCANS_PER_MONTH     opcional, por defecto 3
 //   PREMIUM_SCANS_PER_MONTH  opcional, por defecto 100 (uso razonable, para controlar el coste)
 
-import Anthropic from &quot;npm:@anthropic-ai/sdk@1.11.0&quot;;
-import { createClient } from &quot;npm:@supabase/supabase-js@2.119.2&quot;;
+// Sin librerías externas: solo llamadas web (fetch), para que la función arranque siempre.
 
 const CORS = {
   &quot;Access-Control-Allow-Origin&quot;: &quot;*&quot;,
   &quot;Access-Control-Allow-Headers&quot;: &quot;authorization, x-client-info, apikey, content-type&quot;,
-  &quot;Access-Control-Allow-Methods&quot;: &quot;POST, OPTIONS&quot;,
+  &quot;Access-Control-Allow-Methods&quot;: &quot;POST, GET, OPTIONS&quot;,
 };
 const json = (body: unknown, status = 200) =&gt;
   new Response(JSON.stringify(body), { status, headers: { ...CORS, &quot;Content-Type&quot;: &quot;application/json&quot; } });
@@ -328,7 +327,7 @@ Deno.serve(async (req) =&gt; {
   if (req.method === &quot;OPTIONS&quot;) return new Response(&quot;ok&quot;, { headers: CORS });
   // GET: comprobación rápida de que la función arranca y qué IA usará (sin mostrar la clave).
   if (req.method === &quot;GET&quot;) {
-    try { const ai = provider(); return json({ ok: true, provider: ai.kind, model: ai.model }); }
+    try { const ai = provider(); sb(); return json({ ok: true, provider: ai.kind, model: ai.model }); }
     catch (e) { return json({ ok: false, message: e instanceof Error ? e.message : String(e) }); }
   }
   if (req.method !== &quot;POST&quot;) return json({ error: &quot;method&quot; }, 405);
@@ -358,23 +357,18 @@ function provider() {
 
 async function handle(req: Request): Promise&lt;Response&gt; {
   const ai = provider();
-  const url = Deno.env.get(&quot;SUPABASE_URL&quot;)!;
-  const admin = createClient(url, Deno.env.get(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;)!);
 
   // 1. ¿Quién llama?
   const token = (req.headers.get(&quot;Authorization&quot;) ?? &quot;&quot;).replace(/^Bearer\s+/i, &quot;&quot;);
-  const { data: auth } = await admin.auth.getUser(token);
-  const user = auth?.user;
+  const user = await getUser(token);
   if (!user) return json({ error: &quot;auth&quot;, message: &quot;Inicia sesión para escanear tickets.&quot; }, 401);
 
   // 2. ¿Le quedan escaneos este mes?
-  const { data: prof } = await admin.from(&quot;profiles&quot;).select(&quot;plan, premium_until&quot;).eq(&quot;id&quot;, user.id).single();
+  const prof = (await db(`profiles?id=eq.${user.id}&amp;select=plan,premium_until`))?.[0];
   const premium = prof?.plan === &quot;premium&quot; &amp;&amp; (!prof.premium_until || new Date(prof.premium_until) &gt; new Date());
   const limit = Number(Deno.env.get(premium ? &quot;PREMIUM_SCANS_PER_MONTH&quot; : &quot;FREE_SCANS_PER_MONTH&quot;) ?? (premium ? 100 : 3));
   const start = new Date(); start.setUTCDate(1); start.setUTCHours(0, 0, 0, 0);
-  const { count } = await admin.from(&quot;ai_usage&quot;).select(&quot;id&quot;, { count: &quot;exact&quot;, head: true })
-    .eq(&quot;user_id&quot;, user.id).gte(&quot;created_at&quot;, start.toISOString());
-  const used = count ?? 0;
+  const used = await countRows(`ai_usage?select=id&amp;user_id=eq.${user.id}&amp;created_at=gte.${encodeURIComponent(start.toISOString())}`);
   if (used &gt;= limit) return json({ error: &quot;quota&quot;, used, limit, premium }, 402);
 
   // 3. Validar lo que llega: hasta 6 imágenes o PDF, en base64.
@@ -398,8 +392,38 @@ async function handle(req: Request): Promise&lt;Response&gt; {
   const ticket = normalize(r.ticket);
 
   // 5. Apuntar el uso (cuenta para el límite y permite ver el coste real).
-  await admin.from(&quot;ai_usage&quot;).insert({ user_id: user.id, model: `${ai.kind}:${r.model}`, input_tokens: r.inTok, output_tokens: r.outTok });
+  await db(&quot;ai_usage&quot;, { user_id: user.id, model: `${ai.kind}:${r.model}`, input_tokens: r.inTok, output_tokens: r.outTok });
   return json({ ticket, used: used + 1, limit, premium });
+}
+
+// ---- Supabase por su API web (Auth y PostgREST) con la clave de servicio que Supabase pone en la función ----
+function sb() {
+  const url = env(&quot;SUPABASE_URL&quot;), key = env(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;);
+  if (!url || !key) throw new AIError(&quot;La función no tiene SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY (Supabase las pone solas al desplegar).&quot;, 500, &quot;config&quot;);
+  // Claves nuevas (sb_secret_…) van solo en &quot;apikey&quot;; las antiguas (eyJ…) también como Bearer.
+  return { url, headers: { apikey: key, ...(key.startsWith(&quot;eyJ&quot;) ? { Authorization: `Bearer ${key}` } : {}) } as Record&lt;string, string&gt; };
+}
+async function getUser(token: string): Promise&lt;{ id: string } | null&gt; {
+  if (!token) return null;
+  const { url, headers } = sb();
+  const res = await fetch(`${url}/auth/v1/user`, { headers: { apikey: headers.apikey, Authorization: `Bearer ${token}` } });
+  if (!res.ok) { await res.body?.cancel(); return null; }
+  const u = await res.json();
+  return u?.id ? { id: String(u.id) } : null;
+}
+async function db(path: string, insert?: unknown) {
+  const { url, headers } = sb();
+  const res = await fetch(`${url}/rest/v1/${path}`, insert === undefined ? { headers }
+    : { method: &quot;POST&quot;, headers: { ...headers, &quot;Content-Type&quot;: &quot;application/json&quot;, Prefer: &quot;return=minimal&quot; }, body: JSON.stringify(insert) });
+  const text = await res.text();
+  if (!res.ok) { console.error(&quot;db&quot;, path.split(&quot;?&quot;)[0], res.status, text.slice(0, 300)); throw new Error(`Base de datos (${res.status}): ${text.slice(0, 200)}`); }
+  return text ? JSON.parse(text) : null;
+}
+async function countRows(path: string) {
+  const { url, headers } = sb();
+  const res = await fetch(`${url}/rest/v1/${path}`, { method: &quot;HEAD&quot;, headers: { ...headers, Prefer: &quot;count=exact&quot; } });
+  if (!res.ok) throw new Error(`Base de datos (${res.status}) al contar el uso.`);
+  return Number((res.headers.get(&quot;content-range&quot;) ?? &quot;&quot;).split(&quot;/&quot;)[1]) || 0;
 }
 
 type AI = ReturnType&lt;typeof provider&gt;;
@@ -513,33 +537,23 @@ async function withGemini(ai: AI, files: File64[]): Promise&lt;Result&gt; {
 
 // ---- Anthropic (Claude) ----
 async function withAnthropic(ai: AI, files: File64[]): Promise&lt;Result&gt; {
-  const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = files.map((f) =&gt; f.type === &quot;application/pdf&quot;
+  const content: unknown[] = files.map((f) =&gt; f.type === &quot;application/pdf&quot;
     ? { type: &quot;document&quot;, source: { type: &quot;base64&quot;, media_type: &quot;application/pdf&quot;, data: f.data } }
-    : { type: &quot;image&quot;, source: { type: &quot;base64&quot;, media_type: f.type as &quot;image/jpeg&quot;, data: f.data } });
+    : { type: &quot;image&quot;, source: { type: &quot;base64&quot;, media_type: f.type, data: f.data } });
   content.push({ type: &quot;text&quot;, text: PROMPT });
-  const client = new Anthropic({ apiKey: ai.key });
-  const params: Record&lt;string, unknown&gt; = {
-    model: ai.model, max_tokens: 32000,
+  const body: Record&lt;string, unknown&gt; = {
+    model: ai.model, max_tokens: 16000,
     output_config: { effort: env(&quot;ANTHROPIC_EFFORT&quot;) || &quot;low&quot;, format: { type: &quot;json_schema&quot;, schema: SCHEMA } },
     messages: [{ role: &quot;user&quot;, content }],
   };
+  const h: Record&lt;string, string&gt; = { &quot;x-api-key&quot;: ai.key, &quot;anthropic-version&quot;: &quot;2023-06-01&quot; };
   // Si el modelo rechaza la petición, la API la reintenta con otro (Haiku no lo admite).
-  if (!ai.model.includes(&quot;haiku&quot;)) { params.betas = [&quot;server-side-fallback-2026-07-01&quot;]; params.fallbacks = &quot;default&quot;; }
-  let r;
-  try {
-    // En streaming la conexión no se queda parada mientras escribe un ticket largo.
-    r = await client.beta.messages.stream(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming,
-      { signal: AbortSignal.timeout(Math.max(5000, deadline - Date.now())) }).finalMessage();
-  } catch (e) {
-    if (e instanceof Anthropic.APIUserAbortError || (e instanceof DOMException &amp;&amp; e.name === &quot;TimeoutError&quot;)) throw timeoutError();
-    if (e instanceof Anthropic.APIError &amp;&amp; e.status) throw httpError(ai, e.status, e.message);
-    if (e instanceof Anthropic.APIError) throw new AIError(&quot;No se pudo conectar con el servicio de IA.&quot;);
-    throw e;
-  }
+  if (!ai.model.includes(&quot;haiku&quot;)) { h[&quot;anthropic-beta&quot;] = &quot;server-side-fallback-2026-07-01&quot;; body.fallbacks = &quot;default&quot;; }
+  const r = await post(ai, &quot;https://api.anthropic.com/v1/messages&quot;, h, body);
   if (r.stop_reason === &quot;refusal&quot;) throw new AIError(&quot;No se ha podido procesar este ticket.&quot;, 422);
   if (r.stop_reason === &quot;max_tokens&quot;) throw new AIError(&quot;Ticket demasiado largo.&quot;, 422);
-  const text = r.content.find((b) =&gt; b.type === &quot;text&quot;);
-  return { ticket: parse(text &amp;&amp; &quot;text&quot; in text ? text.text : &quot;&quot;), model: r.model, inTok: r.usage.input_tokens ?? 0, outTok: r.usage.output_tokens ?? 0 };
+  const text = (r.content ?? []).filter((b: { type: string }) =&gt; b.type === &quot;text&quot;).map((b: { text: string }) =&gt; b.text).join(&quot;&quot;);
+  return { ticket: parse(text), model: r.model ?? ai.model, inTok: r.usage?.input_tokens ?? 0, outTok: r.usage?.output_tokens ?? 0 };
 }</pre>
 <div class="copybar"><button data-copy="c-fn">Copiar código</button><span class="ok" aria-live="polite"></span></div></details>
 <p class="note">Secretos opcionales:</p>
