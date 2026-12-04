@@ -656,6 +656,65 @@ function guessProduct(line, sid) {
 }
 
 let draft = null;
+/* Fresco comprado por piezas sin peso ("1 BANANA 0,87"): el ticket no dice los kg, pero la tienda publica su €/kg
+   en el catálogo online. Se usa ese €/kg de la misma tienda y el peso se deduce de lo pagado (≈). */
+const kgCache = new Map();
+async function catalogKg(name, sid) {
+  if (!online() || !CL.searchStores || !ONLINE_STORES.includes(sid)) return null;
+  const key = sid + '|' + norm(name);
+  if (kgCache.has(key)) return kgCache.get(key);
+  const words = CL.searchWords(name), first = words[0];
+  if (!first) return null;
+  const ok = r => r.ref_price > 0 && r.ref_unit === 'kg' && (priceMode(r) === 'kg' || /pieza aprox|granel/i.test(r.name)) && CL.searchWords(r.name)[0] === first;
+  let found = null;
+  try {
+    for (const q of [name, first]) {
+      const rows = (await CL.searchStores(q, sid)).filter(ok);
+      found = rows.find(r => /pieza|granel/i.test(r.name)) || rows[0] || null;
+      if (found) break;
+    }
+  } catch (e) { return null; }
+  kgCache.set(key, found);
+  return found;
+}
+async function estimateFresh(lines, sid) {
+  let n = 0;
+  for (const l of lines) {
+    if (l.weighed || l.pid === '-' || String(l.unit || 'ud') !== 'ud' || !(+l.total > 0)) continue;
+    if (priceMode({name: l.name || l.raw || '', cat: l.category, amount: 1, unit: 'kg'}) !== 'kg') continue;
+    const r = await catalogKg(l.name || l.raw, sid);
+    if (!r) continue;
+    Object.assign(l, {weighed: true, est: true, unit_price: r.ref_price, qty: Math.round(l.total / r.ref_price * 1000) / 1000, amount: 1, unit: 'kg'});
+    n++;
+  }
+  return n;
+}
+// Arregla los productos frescos que se guardaron por unidades antes de esta versión (una vez por sesión).
+let freshFixed = false;
+async function repairFresh() {
+  if (freshFixed || !online()) return;
+  freshFixed = true;
+  let fixed = 0;
+  for (const p of S.products.filter(p => p.unit === 'ud' && priceMode({...p, unit: 'kg'}) === 'kg').slice(0, 40)) {
+    const byStore = {};
+    S.prices.filter(e => e.pid === p.id && e.unit === 'ud' && ONLINE_STORES.includes(e.sid)).forEach(e => (byStore[e.sid] ||= []).push(e));
+    let any = false;
+    for (const sid in byStore) {
+      const r = await catalogKg(p.name, sid);
+      if (!r) continue;
+      for (const e of byStore[sid]) { Object.assign(e, {price: r.ref_price, amount: 1, unit: 'kg'}); sync.price(e); }
+      for (const t of S.tickets.filter(t => t.sid === sid)) {
+        let ch = false;
+        for (const l of t.lines) if (l.pid === p.id && !l.w && l.total > 0) { l.w = true; l.est = true; l.qty = l.q = Math.round(l.total / r.ref_price * 1000) / 1000; ch = true; }
+        if (ch) sync.ticket(t);
+      }
+      any = true;
+    }
+    if (any) { p.amount = 1; p.unit = 'kg'; sync.prod(p); fixed++; }
+  }
+  if (fixed) { save(); render(); toast(`${fixed} productos de fruta y verdura pasados a €/kg`); }
+}
+
 /* Fruta, verdura, carne y pescado frescos van siempre al peso (€/kg): una cantidad con decimales (0,300) son kg,
    y una bandeja o bolsa con su peso (300 g) también se pasa a kg para sacar el precio por kilo. */
 function weighLine(l) {
@@ -673,6 +732,8 @@ function reviewTicket(data) {
   draft = {sid, date: /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? data.date : today(), total: +data.total || 0,
     lines: (data.lines || []).filter(l => l.raw || l.name).map(weighLine).map(l => ({...l, pid: guessProduct(l, sid)}))};
   renderReview();
+  const d = draft;
+  estimateFresh(d.lines, d.sid).then(n => { if (n && draft === d && $('#rLines')) renderReview(); });
 }
 function renderReview() {
   const d = draft, opts = `<option value="">— Nuevo producto —</option><option value="-">Ignorar esta línea</option>` +
@@ -686,7 +747,7 @@ function renderReview() {
       <div class="row"><span class="mute grow mono">${esc(l.raw)}</span><b class="num">${eur(l.total)}</b></div>
       <div class="grid2"><select data-rk="${k}" data-f="pid" aria-label="Producto">${opts.replace(`value="${esc(l.pid)}"`, `value="${esc(l.pid)}" selected`)}</select>
       <input data-rk="${k}" data-f="name" value="${esc(l.name)}" aria-label="Nombre si es nuevo" ${l.pid ? 'hidden' : ''}></div>
-      <div class="mute">${l.weighed ? `${String(l.qty).replace('.',',')} kg × ${eur(l.unit_price)}/kg` : `${l.qty} × ${eur(l.unit_price)}`}${l.brand ? ' · ' + esc(l.brand) : ''}</div></div>`).join('')}</div>
+      <div class="mute">${l.weighed ? `${l.est ? '≈' : ''}${String(l.qty).replace('.',',')} kg × ${eur(l.unit_price)}/kg${l.est ? ` (€/kg de ${esc(store(d.sid).name)})` : ''}` : `${l.qty} × ${eur(l.unit_price)}`}${l.brand ? ' · ' + esc(l.brand) : ''}</div></div>`).join('')}</div>
     <div class="tl tot"><span>Suma de líneas</span><span class="num">${eur(sum)}</span></div>
     ${d.total && Math.abs(d.total - sum) > .05 ? `<p class="tag warn">El ticket dice ${eur(d.total)}: revisa si falta o sobra alguna línea.</p>` : ''}
     <button class="pri" data-act="saveTicket" style="width:100%;margin-top:12px">Guardar ticket y precios</button>`);
@@ -712,7 +773,7 @@ function saveDraft() {
       : {price: +l.unit_price || (l.total / (l.qty || 1)), amount: p.amount, unit: p.unit};
     if (entry.price > 0) { const e = {id: uid(), pid: p.id, sid: d.sid, ...entry, brand: l.brand || '', ean: '', date: d.date, offer: ''}; S.prices.push(e); sync.price(e); }
     const q = l.weighed && p.unit !== 'ud' ? (+l.qty || 1) / pq : (+l.qty || 1);
-    t.lines.push({raw: l.raw, pid: p.id, qty: +l.qty || 1, q, w: !!l.weighed, total: +l.total || 0});
+    t.lines.push({raw: l.raw, pid: p.id, qty: +l.qty || 1, q, w: !!l.weighed, total: +l.total || 0, ...(l.est ? {est: true} : {})});
     t.total += +l.total || 0;
   }
   t.total = Math.round(t.total * 100) / 100;
@@ -731,7 +792,7 @@ function ticketDetail(id) {
   const t = S.tickets.find(x => x.id === id); if (!t) return;
   const cmp = compareTicket(t), n = t.lines.length;
   openDlg(`<div class="hd"><h2>${dot(t.sid)} ${esc(store(t.sid).name)} · ${esc(fdate(t.date))}</h2>${X}</div>
-    ${ticket('Lo que pagaste', '', t.lines.map(l => [`${l.w ? String(l.qty).replace('.', ',') + ' kg' : l.qty + '×'} ${prod(l.pid)?.name || l.raw}`, eur(l.total)]), t.total)}
+    ${ticket('Lo que pagaste', '', t.lines.map(l => [`${l.w ? (l.est ? '≈' : '') + String(l.qty).replace('.', ',') + ' kg' : l.qty + '×'} ${prod(l.pid)?.name || l.raw}`, eur(l.total)]), t.total)}
     <h3>¿Y en otros súper?</h3>
     ${cmp.length ? `<p class="mute">Se comparan solo los productos con precio en cada tienda.</p><div class="card">${cmp.map(r => `<div class="item">${dot(r.s.id)}<div class="grow"><b>${esc(r.s.name)}</b><div class="mute">${r.n} de ${n} productos: ${eur(r.cost)} frente a ${eur(r.paid)}</div></div>
       <span class="tag${r.diff > .005 ? '' : ' warn'}">${r.diff > .005 ? 'Ahorrarías ' + eur(r.diff) : r.diff < -.005 ? eur(-r.diff) + ' más caro' : 'Igual'}</span></div>`).join('')}</div>`
@@ -834,7 +895,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.5.3</p>`;
+    <p class="mute">SuperCompara · versión 0.5.4</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -868,7 +929,7 @@ function applyPull(d) {
   lastPull = Date.now(); save();
 }
 async function pullNow(quiet) {
-  try { applyPull(await CL.pull()); }
+  try { applyPull(await CL.pull()); repairFresh(); }
   catch (e) { if (!quiet) toast('Sin conexión: muestro los datos guardados en el móvil.'); }
 }
 async function afterLogin() {

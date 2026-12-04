@@ -59,7 +59,7 @@ const CAT_RULES: [RegExp, string][] = [
   [/congelad|helad/, "Congelados"],
   [/zumo|nectar|smoothie/, "Bebidas"],
   [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de/, "Despensa"],
-  [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|manzana|naranja|limon|uva\b|pera\b|melon|sandia/, "Frutas y verduras"],
+  [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|banana|manzana|naranja|limon|uva\b|pera\b|melon|sandia|berenjena|calabac|calabaza|pimiento|pepino|\bajos?\b|puerro|brocoli|coliflor|\bcol\b|repollo|judia verde|esparrago|alcachofa|champi|espinaca|acelga|apio|rabano|nabo|boniato|fresa|kiwi|mango|pina\b|aguacate|melocoton|nectarina|ciruela|cereza|mandarina|pomelo|granada|caqui|higo|chirimoya|frambuesa|arandano/, "Frutas y verduras"],
   [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza/, "Carne y pescado"],
   [/leche|lacteo|yogur|queso|huevo|mantequilla|postre|nata|kefir|batido/, "Lácteos y huevos"],
   [/\bpan\b|panes|panader|boller|pasteler|galleta|tostada|bizcocho|magdalena|croissant/, "Panadería"],
