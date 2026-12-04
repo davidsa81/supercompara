@@ -1,0 +1,119 @@
+/* SuperCompara · conexión con Supabase: cuentas, sincronización y lectura de tickets en el servidor.
+   Si config.js no tiene datos de Supabase, la app funciona solo en el dispositivo. */
+window.SCCloud = (() => {
+  const C = window.SC_CONFIG || {};
+  const enabled = !!(C.supabaseUrl && C.supabaseAnonKey);
+  const SB_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/+esm';
+  const OUTBOX = 'supercompara.outbox';
+  let sb = null, user = null, flushing = null;
+
+  async function client() {
+    if (!sb) {
+      const m = await import(SB_URL);
+      sb = m.createClient(C.supabaseUrl, C.supabaseAnonKey, {auth: {persistSession: true, autoRefreshToken: true, detectSessionInUrl: true}});
+    }
+    return sb;
+  }
+  const t = (fn) => async (...a) => { const r = await fn(...a); if (r.error) throw r.error; return r.data; };
+
+  async function session() {
+    const c = await client();
+    const {data} = await c.auth.getSession();
+    user = data.session?.user || null;
+    return user;
+  }
+  const signIn = t(async (email, password) => (await client()).auth.signInWithPassword({email, password}));
+  const signUp = t(async (email, password, name) => (await client()).auth.signUp({email, password,
+    options: {data: {name}, emailRedirectTo: location.origin + location.pathname}}));
+  const resetPassword = t(async (email) => (await client()).auth.resetPasswordForEmail(email, {redirectTo: location.origin + location.pathname}));
+  const updatePassword = t(async (password) => (await client()).auth.updateUser({password}));
+  async function signOut() { await (await client()).auth.signOut(); user = null; localStorage.removeItem(OUTBOX); }
+  async function onAuth(cb) { (await client()).auth.onAuthStateChange((ev, s) => { user = s?.user || null; cb(ev, user); }); }
+
+  // Descarga paginada (Supabase devuelve como mucho 1000 filas por petición).
+  async function all(q) {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const {data, error} = await q().range(from, from + 999);
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < 1000) return out;
+    }
+  }
+  async function pull() {
+    const c = await client();
+    await flush();
+    const since = new Date(); since.setFullYear(since.getFullYear() - 1);
+    const month = new Date(); month.setDate(1); month.setHours(0, 0, 0, 0);
+    const [products, prices, aliases, list, tickets, profile, usage] = await Promise.all([
+      all(() => c.from('products').select('id,name,brand,cat,amount,unit,ean,img,created_by').order('id')),
+      all(() => c.from('prices').select('id,pid,sid,price,amount,unit,brand,ean,date,offer').gte('date', since.toISOString().slice(0, 10)).order('id')),
+      all(() => c.from('aliases').select('key,pid').order('key')),
+      all(() => c.from('list_items').select('pid,qty,done').eq('user_id', user.id).order('pid')),
+      all(() => c.from('tickets').select('id,sid,date,total,lines').eq('user_id', user.id).order('date', {ascending: false})),
+      c.from('profiles').select('name,home,cp,plan,premium_until').eq('id', user.id).maybeSingle(),
+      c.from('ai_usage').select('id', {count: 'exact', head: true}).eq('user_id', user.id).gte('created_at', month.toISOString())
+    ]);
+    if (profile.error) throw profile.error;
+    const p = profile.data || {};
+    const premium = p.plan === 'premium' && (!p.premium_until || new Date(p.premium_until) > new Date());
+    return {products, prices, aliases, list, tickets, profile: p,
+      scans: {used: usage.count || 0, limit: premium ? (C.premiumScans || 100) : (C.freeScans || 3), premium}};
+  }
+
+  // Cola de cambios: se guarda en el móvil y se envía en orden; si no hay conexión, se reintenta luego.
+  const readBox = () => { try { return JSON.parse(localStorage.getItem(OUTBOX)) || []; } catch (e) { return []; } };
+  const writeBox = b => { try { localStorage.setItem(OUTBOX, JSON.stringify(b)); } catch (e) {} };
+  const pending = () => readBox().length;
+  function queue(op) { if (!enabled || !user) return; const b = readBox(); b.push(op); writeBox(b); flush(); }
+  const put = (table, row, conflict) => queue({op: 'put', table, row, conflict});
+  const del = (table, match) => queue({op: 'del', table, match});
+  const upd = (table, row, match) => queue({op: 'upd', table, row, match});
+  async function flush() {
+    if (flushing) return flushing;
+    flushing = (async () => {
+      const c = await client(); const failed = [];
+      let b;
+      while ((b = readBox()).length) {
+        const o = b[0];
+        let q = c.from(o.table);
+        const where = x => Object.entries(o.match).reduce((y, [k, v]) => y.eq(k, v), x);
+        q = o.op === 'put' ? q.upsert(o.row, o.conflict ? {onConflict: o.conflict} : undefined)
+          : o.op === 'upd' ? where(q.update(o.row)) : where(q.delete());
+        const {error} = await q;
+        if (error && (!error.code || /fetch|network/i.test(error.message || ''))) break; // sin conexión: se reintenta luego
+        if (error) failed.push({o, error});                                              // rechazado (permisos, datos): se descarta
+        writeBox(readBox().slice(1));
+      }
+      if (failed.length) console.warn('Cambios rechazados por el servidor', failed);
+      return failed;
+    })().finally(() => { flushing = null; });
+    return flushing;
+  }
+  addEventListener('online', () => { if (user) flush(); });
+
+  async function uploadImage(pid, dataUrl) {
+    const c = await client();
+    const blob = await (await fetch(dataUrl)).blob();
+    const path = `${pid}-${Date.now().toString(36)}.jpg`;
+    const {error} = await c.storage.from('product-images').upload(path, blob, {contentType: 'image/jpeg', cacheControl: '31536000'});
+    if (error) throw error;
+    return c.storage.from('product-images').getPublicUrl(path).data.publicUrl;
+  }
+
+  async function scanTicket(files) {
+    const c = await client();
+    const {data, error} = await c.functions.invoke('scan-ticket', {body: {files}});
+    if (error) {
+      let info = {};
+      try { info = await error.context.json(); } catch (e) {}
+      const err = new Error(info.message || 'No se pudo leer el ticket.');
+      Object.assign(err, info);
+      throw err;
+    }
+    return data;
+  }
+
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket,
+    get user() { return user; }};
+})();

@@ -2,7 +2,7 @@
 
 App web instalable (PWA) para comparar precios entre supermercados españoles, optimizar la lista de la compra y analizar tickets.
 
-## Qué hace (versión 0.2)
+## Qué hace (versión 0.3)
 - **Catálogo visual**: cuadrícula con fotos (Open Food Facts o foto propia) e ilustración por categoría si no hay foto.
 - **Código de barras**: cámara, foto o a mano; rellena nombre, marca, tamaño y foto desde Open Food Facts.
 - **Precios por supermercado** con historial y **precio por unidad** (€/kg, €/L, €/ud).
@@ -13,7 +13,8 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
   - Gratis: pegar el texto del ticket (Google Lens / Texto en vivo / ticket digital).
   - Pantalla de revisión; lo que relacionas se recuerda para el siguiente ticket de esa tienda.
   - Comparación "¿y en otros súper?" y gasto por mes.
-- **Personas**: cada una con su lista y sus tickets; catálogo y precios comunes.
+- **Cuentas (Supabase)**: cada persona con su cuenta, su lista y sus tickets; el catálogo y los precios se comparten entre todos. Funciona también sin conexión (los cambios se envían al volver la cobertura) y sin cuenta (solo en el dispositivo).
+- **Freemium**: la lectura de tickets con IA se hace en el servidor (la clave nunca está en la app), con un límite gratis al mes y más con Premium.
 - **"Estoy en el súper"**: escanear y apuntar precios rápido.
 - Funciona sin conexión; exportar e importar copia de seguridad (JSON).
 
@@ -29,9 +30,10 @@ Abre http://localhost:8080 (la cámara necesita https o localhost).
 En el repositorio: **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main`, carpeta `/ (root)`**.
 En un par de minutos estará en `https://davidsa81.github.io/supercompara/`. En Android, Chrome ofrecerá "Instalar app".
 
-## Lectura de tickets con IA
-En **Ajustes** pega una clave de API de Anthropic (console.anthropic.com). Se guarda solo en el dispositivo y se envía solo a Anthropic. Coste orientativo: unos céntimos por ticket con Claude Opus 5.5; menos con Sonnet o Haiku.
+## Servidor (Supabase)
+Guía paso a paso en [`supabase/LEEME.md`](supabase/LEEME.md): tablas y reglas de seguridad (`supabase/schema.sql`), función de lectura de tickets (`supabase/functions/scan-ticket`) y los dos datos que van en `config.js`.
+Sin `config.js` configurado, la app funciona en modo local (y la lectura con IA usa una clave propia puesta en Ajustes).
 
 ## Hoja de ruta
-- Fase 3: precios automáticos de Mercadona, Consum, Carrefour y Dia para el CP configurado (servidor), sincronización entre móviles de la familia (Supabase) y lectura de tickets sin que cada usuario necesite clave.
-- Fase 4: alertas de bajada de precio, reduflación, ofertas y publicación en Google Play (TWA).
+- Fase 3b: precios automáticos de Mercadona, Consum, Carrefour y Dia para el código postal configurado (tarea programada en Supabase).
+- Fase 4: pagos de Premium (Stripe en la web; Google Play Billing en la app de Play), alertas de bajada de precio, reduflación, ofertas y publicación en Google Play (TWA).

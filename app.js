@@ -92,6 +92,31 @@ let S = load();
 let saveFail = false;
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); saveFail = false; } catch (e) { if (!saveFail) toast('No se pudo guardar: memoria llena. Exporta una copia.'); saveFail = true; } }
 
+/* ---------- Nube (Supabase) ---------- */
+const CL = window.SCCloud || {enabled: false};
+const online = () => !!(CL.enabled && CL.user && !S.offline);
+const PF = ['id','name','brand','cat','amount','unit','ean','img'], EF = ['id','pid','sid','price','amount','unit','brand','ean','date','offer'];
+const pick = (o, f) => Object.fromEntries(f.map(k => [k, o[k] ?? '']));
+const sync = {
+  prod: p => online() && !String(p.img).startsWith('data:') && CL.put('products', pick(p, PF)),
+  delProd: id => online() && CL.del('products', {id}),
+  price: e => online() && CL.put('prices', pick(e, EF)),
+  delPrice: id => online() && CL.del('prices', {id}),
+  alias: (key, pid) => online() && CL.put('aliases', {key, pid, created_by: CL.user.id, updated_at: new Date().toISOString()}, 'key'),
+  item: it => online() && CL.put('list_items', {user_id: CL.user.id, pid: it.pid, qty: it.qty, done: !!it.done}, 'user_id,pid'),
+  delItem: pid => online() && CL.del('list_items', {user_id: CL.user.id, pid}),
+  ticket: t => online() && CL.put('tickets', {id: t.id, sid: t.sid, date: t.date, total: t.total, lines: t.lines}),
+  delTicket: id => online() && CL.del('tickets', {id}),
+  profile: () => online() && CL.upd('profiles', {name: me().name, home: S.home, cp: S.cfg.cp}, {id: CL.user.id})
+};
+/* Foto propia: en la nube se sube a Storage y el producto guarda su URL. */
+async function syncPhoto(p) {
+  if (!online()) return;
+  if (!String(p.img).startsWith('data:')) return sync.prod(p);
+  try { p.img = await CL.uploadImage(p.id, p.img); save(); } catch (e) { toast('No se pudo subir la foto; se guarda solo en este móvil.'); p.img = ''; }
+  sync.prod(p);
+}
+
 const store = sid => S.stores.find(s => s.id === sid) || {id:sid, name:sid || '?', color:'#888'};
 const prod = pid => S.products.find(p => p.id === pid);
 const activeStores = () => S.stores.filter(s => s.on);
@@ -180,10 +205,14 @@ const storeOpts = (sel, all) => (all ? S.stores : activeStores()).map(s => `<opt
 const dot = sid => `<span class="dot" style="background:${esc(store(sid).color)}"></span>`;
 const X = `<button class="ghost" data-act="close" aria-label="Cerrar">✕</button>`;
 
+const needLogin = () => CL.enabled && !CL.user && !S.offline;
 function render() {
   document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  $('#userBtn').textContent = me().name;
+  document.body.classList.toggle('gate', needLogin());
+  $('#userBtn').textContent = needLogin() ? 'Entrar' : me().name;
   const v = $('#view');
+  if (booting) { v.innerHTML = '<p class="empty">Cargando tus datos…</p>'; return; }
+  if (needLogin()) { v.innerHTML = viewLogin(); return; }
   v.innerHTML = {lista: viewLista, productos: viewProductos, tickets: viewTickets, tienda: viewTienda, ajustes: viewAjustes}[tab]();
 }
 const sampleBanner = () => S.sample ? `<div class="banner">Estás viendo <b>datos de ejemplo con precios inventados</b>. Bórralos en <b>Ajustes</b> cuando empieces con los tuyos.</div>` : '';
@@ -336,7 +365,7 @@ const TICKET_SCHEMA = {
       }}}
   }
 };
-const TICKET_PROMPT = `Es un ticket de compra de un supermercado español. Extrae cada línea de producto.
+const TICKET_PROMPT = `Es un ticket de compra de un supermercado español. Si hay varias imágenes, son capturas consecutivas del mismo ticket que se solapan: cada producto UNA sola vez. Si la cantidad tiene decimales (0,235) es un producto al peso en kg. Ignora las líneas "Acumula al cheque". Extrae cada línea de producto.
 - raw: el texto tal cual aparece en el ticket.
 - name: nombre GENÉRICO en español, sin marca y sin abreviaturas, con mayúscula inicial (p. ej. "LECHE ENT HACEND 1L" -> "Leche entera").
 - brand: marca si se deduce (Hacendado, Deliplus, Consum, Milbona…), si no "".
@@ -349,14 +378,14 @@ const TICKET_PROMPT = `Es un ticket de compra de un supermercado español. Extra
 
 let sdkP = null;
 const loadSDK = () => sdkP ||= import(SDK_URL).then(m => m.default || m.Anthropic);
-async function readTicketAI(block) {
+async function readTicketAI(blocks) {
   const Anthropic = await loadSDK();
   const client = new Anthropic({apiKey: S.cfg.key, dangerouslyAllowBrowser: true});
   const model = S.cfg.model || 'claude-opus-5-5';
   const req = {
     model, max_tokens: 16000,
     output_config: {effort: 'medium', format: {type: 'json_schema', schema: TICKET_SCHEMA}},
-    messages: [{role: 'user', content: [block, {type: 'text', text: TICKET_PROMPT}]}]
+    messages: [{role: 'user', content: [...blocks, {type: 'text', text: TICKET_PROMPT}]}]
   };
   // Si el modelo rechaza la petición, la API la reintenta con otro modelo (no disponible en Haiku).
   if (!model.includes('haiku')) { req.betas = ['server-side-fallback-2026-07-01']; req.fallbacks = 'default'; }
@@ -376,34 +405,42 @@ async function readTicketAI(block) {
   return JSON.parse(t.text);
 }
 
-/* Lector gratuito: texto copiado del ticket (con Google Lens / Texto en vivo, o el ticket digital). */
+/* Lector gratuito: texto copiado del ticket (Google Lens / Texto en vivo, o el ticket digital).
+   Entiende el formato de Consum ("CANT ARTICULO PVP TOTAL", cantidades con decimales = kg)
+   y el de "nombre / 1,234 kg x 2,59 €/kg 3,20" de otras cadenas. */
 function parseTicketText(txt) {
   const T = txt.replace(/\r/g, '');
   const low = T.toLowerCase();
   const sid = DEFAULT_STORES.find(s => low.includes(s.id) || low.includes(s.name.toLowerCase()))?.id || 'otro';
-  const dm = T.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
-  const date = dm ? `${dm[3].length === 2 ? '20' + dm[3] : dm[3]}-${dm[2].padStart(2,'0')}-${dm[1].padStart(2,'0')}` : '';
-  const skip = /total|iva|i\.v\.a|tarjeta|efectivo|cambio|entregado|base imp|subtotal|visa|mastercard|importe|n\.?i\.?f|c\.?i\.?f|factura|ticket|gracias|bolsa|puntos|ahorro|cuota|tel[eé]f|www\.|@/i;
+  let date = '';
+  for (const dm of T.matchAll(/(\d{1,2})[\/.-](\d{1,2})[\/.-](20\d{2}|\d{2})\b/g)) {
+    if (+dm[2] >= 1 && +dm[2] <= 12 && +dm[1] >= 1 && +dm[1] <= 31) { date = `${dm[3].length === 2 ? '20' + dm[3] : dm[3]}-${dm[2].padStart(2,'0')}-${dm[1].padStart(2,'0')}`; break; }
+  }
+  const skip = /total|iva|i\.v\.a|tarj|efectivo|cambio|entregado|base imp|subtotal|visa|mastercard|importe|abonar|n\.?i\.?f|c\.?i\.?f|factura|ticket|gracias|bolsa|puntos|ahorro|acumula|cheque|socio|dni|cuota|tel[eé]f|tlf|www\.|@|banco|autori|ref:|verificado|cooperativa|^c:\d|cant\s+art/i;
   const lines = []; let total = 0, pending = '';
   const rows = T.split('\n').map(s => s.trim()).filter(Boolean);
   const cap = n => n.charAt(0) + n.slice(1).toLowerCase();
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (skip.test(r)) { const tm = r.match(/^total[^\d-]*(\d+[.,]\d{2})/i); if (tm) total = num(tm[1]); pending = ''; continue; }
-    // Producto a granel: el nombre va en una línea y el peso en la siguiente ("1,234 kg x 2,59 €/kg  3,20").
-    const w = r.match(/(\d+[.,]\d{1,3})\s*kg\s*[x×*]\s*(\d+[.,]\d{2})[^\d]*?(\d+[.,]\d{2})?\s*$/i);
+  const P = '\\d+[.,]\\d{2}';
+  for (const r of rows) {
+    if (skip.test(r)) { const tm = r.match(/total(?: factura)?[^\d-]*(\d+[.,]\d{2})/i); if (tm && !total) total = num(tm[1]); pending = ''; continue; }
+    const w = r.match(new RegExp(`(\\d+[.,]\\d{1,3})\\s*kg\\s*[x×*]\\s*(${P})[^\\d]*?(${P})?\\s*$`, 'i'));
     if (w) {
       const kg = num(w[1]), up = num(w[2]), tot = w[3] ? num(w[3]) : Math.round(kg * up * 100) / 100;
       if (pending) lines.push({raw: pending + ' ' + r, name: cap(pending), brand: '', category: 'Frutas y verduras', qty: kg, weighed: true, unit_price: up, total: tot, amount: 1, unit: 'kg'});
       pending = ''; continue;
     }
-    const m = r.match(/^(?:(\d{1,2})\s+)?(.*?[a-záéíóúñ].*?)\s+(-?\d+[.,]\d{2})\s*[a-z€]?$/i);
+    // [cantidad] nombre [precio unidad] importe   ·  cantidad "0,235" = kg
+    const m = r.match(new RegExp(`^(?:(\\d{1,3}(?:[.,]\\d{1,3})?)\\s+)?(.*?[a-záéíóúñ].*?)(?:\\s+(${P}))?\\s+(-?${P})\\s*[a-z€]?$`, 'i'));
     if (!m) { pending = /[a-záéíóúñ]{3}/i.test(r) && !/\d{2}[\/:]\d{2}/.test(r) ? r : ''; continue; }
     pending = '';
-    const price = num(m[3]);
+    const price = num(m[4]);
     if (price < 0 && lines.length) { lines[lines.length-1].total += price; continue; }
-    const qty = +(m[1] || 1), name = m[2].replace(/\s{2,}.*$/, '').trim();
-    lines.push({raw: r, name: cap(name), brand: '', category: 'Otros', qty, weighed: false, unit_price: price / qty, total: price, amount: 1, unit: 'ud'});
+    const qs = m[1] || '1', weighed = /[.,]/.test(qs), qty = num(qs) || 1;
+    let up = m[3] ? num(m[3]) : price / qty, name = m[2].trim();
+    // Si el "precio unidad" no cuadra con cantidad × precio = importe, era parte del nombre (p. ej. "LAGER 0,33").
+    if (m[3] && Math.abs(up * qty - price) > .02) { name = `${name} ${m[3]}`; up = price / qty; }
+    lines.push({raw: r, name: cap(name), brand: '', category: weighed ? 'Carne y pescado' : 'Otros', qty, weighed,
+      unit_price: Math.round(up * 1000) / 1000, total: price, amount: 1, unit: weighed ? 'kg' : 'ud'});
   }
   return {store: sid, store_name: '', date, total: total || lines.reduce((a, l) => a + l.total, 0), lines};
 }
@@ -412,15 +449,17 @@ const norm = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '
 function guessProduct(line, sid) {
   const a = S.aliases[sid + '|' + norm(line.raw)];
   if (a && prod(a)) return a;
-  const tw = new Set(norm(line.name).split(' ').filter(w => w.length > 2));
+  const words = t => norm(t).split(' ').filter(w => w.length > 2).map(w => w.length > 4 ? w.replace(/(es|s)$/, '') : w);
+  const tw = new Set(words(line.name));
   let best = null, bs = 0;
   for (const p of S.products) {
-    const pw = norm(p.name).split(' ').filter(w => w.length > 2);
+    const pw = words(p.name);
     if (!pw.length || !tw.size) continue;
-    const inter = pw.filter(w => tw.has(w)).length, sc = inter / Math.max(pw.length, tw.size);
-    if (sc > bs) { bs = sc; best = p.id; }
+    // Todas (o casi todas) las palabras del producto deben estar en la línea; a igualdad, la que menos sobra.
+    const inter = pw.filter(w => tw.has(w)).length, cover = inter / pw.length, sc = cover + .01 * inter / tw.size;
+    if (cover >= .75 && sc > bs) { bs = sc; best = p.id; }
   }
-  return bs >= .5 ? best : '';
+  return best || '';
 }
 
 let draft = null;
@@ -457,19 +496,20 @@ function saveDraft() {
     if (!p) {
       p = {id: uid(), name: (l.name || l.raw).trim(), brand: l.brand || '', cat: CATS[l.category] ? l.category : 'Otros',
         amount: l.weighed ? 1 : (+l.amount || 1), unit: l.weighed ? 'kg' : (UNITS.includes(l.unit) ? l.unit : 'ud'), ean: '', img: ''};
-      S.products.push(p);
+      S.products.push(p); sync.prod(p);
     }
-    S.aliases[d.sid + '|' + norm(l.raw)] = p.id;
+    const ak = d.sid + '|' + norm(l.raw);
+    if (S.aliases[ak] !== p.id) { S.aliases[ak] = p.id; sync.alias(ak, p.id); }
     const [pq] = base(p.amount, p.unit);
     const entry = l.weighed ? {price: +l.unit_price || (l.total / l.qty), amount: 1, unit: 'kg'}
       : {price: +l.unit_price || (l.total / (l.qty || 1)), amount: p.amount, unit: p.unit};
-    if (entry.price > 0) S.prices.push({id: uid(), pid: p.id, sid: d.sid, ...entry, brand: l.brand || '', ean: '', date: d.date, offer: ''});
+    if (entry.price > 0) { const e = {id: uid(), pid: p.id, sid: d.sid, ...entry, brand: l.brand || '', ean: '', date: d.date, offer: ''}; S.prices.push(e); sync.price(e); }
     const q = l.weighed && p.unit !== 'ud' ? (+l.qty || 1) / pq : (+l.qty || 1);
     t.lines.push({raw: l.raw, pid: p.id, qty: +l.qty || 1, q, w: !!l.weighed, total: +l.total || 0});
     t.total += +l.total || 0;
   }
   t.total = Math.round(t.total * 100) / 100;
-  S.tickets.push(t); draft = null; save();
+  S.tickets.push(t); sync.ticket(t); draft = null; save();
   toast(`Ticket guardado: ${t.lines.length} precios de ${store(t.sid).name}`);
   tab = 'tickets'; render(); ticketDetail(t.id);
 }
@@ -499,8 +539,9 @@ function viewTickets() {
   const mk = Object.keys(months).sort().slice(-6), max = Math.max(1, ...mk.map(m => months[m].total));
   const mname = m => new Date(m + '-15').toLocaleDateString('es-ES', {month: 'short', year: '2-digit'});
   let h = `<h2>${who('Mis tickets', 'Tickets')}</h2>
-    <div class="card"><b>Escanear un ticket</b><p class="mute" style="margin:4px 0 10px">${S.cfg.key ? 'Haz una foto del ticket de papel o sube el ticket digital (PDF o captura de la app de Consum).' : 'Para leer fotos y PDF con IA añade tu clave en <b>Ajustes</b>. Sin clave puedes pegar el texto del ticket.'}</p>
-    <div class="row"><label class="btn pri grow" style="margin:0;display:inline-flex;justify-content:center;align-items:center">Foto o PDF del ticket<input type="file" id="ticketFile" accept="image/*,application/pdf" hidden></label>
+    <div class="card"><b>Escanear un ticket</b><p class="mute" style="margin:4px 0 10px">${online() || S.cfg.key ? 'Haz una foto del ticket o sube el ticket digital: PDF o varias capturas de la app (hasta 6, aunque se solapen).' : CL.enabled ? 'Inicia sesión para leer fotos y PDF con IA. Sin cuenta puedes pegar el texto del ticket.' : 'Para leer fotos y PDF con IA añade tu clave en <b>Ajustes</b>. Sin clave puedes pegar el texto del ticket.'}</p>
+    ${online() && S.scans ? `<p class="mute" style="margin:-4px 0 10px">${S.scans.premium ? 'Premium' : 'Plan gratuito'}: <b>${Math.max(0, S.scans.limit - S.scans.used)} de ${S.scans.limit}</b> escaneos disponibles este mes.${S.scans.premium ? '' : ' <button class="sm ghost" data-act="premium" style="color:var(--red)">Más con Premium</button>'}</p>` : ''}
+    <div class="row"><label class="btn pri grow" style="margin:0;display:inline-flex;justify-content:center;align-items:center">Fotos o PDF del ticket<input type="file" id="ticketFile" accept="image/*,application/pdf" multiple hidden></label>
     <button data-act="pasteTicket">Pegar texto</button></div><p class="mute" id="ticketMsg" role="status"></p></div>`;
   if (mk.length) {
     h += `<h3>Gasto por mes</h3><div class="card">${mk.map(m => `<div class="bar"><span class="bl">${esc(mname(m))}</span><span class="bt">${Object.entries(months[m].by).map(([sid, v]) => `<i style="width:${(v / max * 100).toFixed(1)}%;background:${esc(store(sid).color)}" title="${esc(store(sid).name)} ${eur(v)}"></i>`).join('')}</span><b class="num">${eur(months[m].total)}</b></div>`).join('')}
@@ -510,26 +551,45 @@ function viewTickets() {
     : `<div class="empty">Todavía no has guardado tickets.</div>`;
   return h;
 }
-async function handleTicketFile(file) {
+const toB64 = f => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = ko; r.readAsDataURL(f); });
+async function handleTicketFiles(list) {
+  const files = [...list].slice(0, 6);
   const msg = t => { const m = $('#ticketMsg'); if (m) m.textContent = t; };
-  if (!S.cfg.key) { msg('Añade tu clave de API en Ajustes para leer fotos y PDF, o usa "Pegar texto".'); return; }
+  if (!online() && !S.cfg.key) { msg(CL.enabled ? 'Inicia sesión para escanear tickets, o usa "Pegar texto".' : 'Añade tu clave de API en Ajustes para leer fotos y PDF, o usa "Pegar texto".'); return; }
+  if (online() && S.scans && S.scans.used >= S.scans.limit) return premiumDlg();
   try {
-    msg('Preparando…');
-    let block;
-    if (file.type === 'application/pdf') {
-      if (file.size > 20e6) throw new Error('El PDF es demasiado grande.');
-      const b64 = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = ko; r.readAsDataURL(file); });
-      block = {type: 'document', source: {type: 'base64', media_type: 'application/pdf', data: b64}};
-    } else {
-      const url = await shrink(file, 2000, .85);
-      block = {type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: url.split(',')[1]}};
+    msg(`Preparando ${files.length > 1 ? files.length + ' imágenes' : 'el ticket'}…`);
+    const out = [];
+    for (const f of files) {
+      if (f.type === 'application/pdf') { if (f.size > 10e6) throw new Error('El PDF es demasiado grande.'); out.push({type: f.type, data: await toB64(f)}); }
+      else out.push({type: 'image/jpeg', data: (await shrink(f, 1800, .85)).split(',')[1]});
     }
-    msg('Leyendo el ticket con IA… (unos segundos)');
-    const data = await readTicketAI(block);
+    msg('Leyendo el ticket con IA… (puede tardar unos segundos)');
+    let data;
+    if (online()) {
+      const r = await CL.scanTicket(out);
+      S.scans = {...S.scans, used: r.used, limit: r.limit, premium: r.premium}; save();
+      data = r.ticket;
+    } else {
+      data = await readTicketAI(out.map(o => o.type === 'application/pdf'
+        ? {type: 'document', source: {type: 'base64', media_type: o.type, data: o.data}}
+        : {type: 'image', source: {type: 'base64', media_type: o.type, data: o.data}}));
+    }
     msg('');
-    if (!data.lines?.length) throw new Error('No he encontrado productos en el ticket.');
+    if (!data?.lines?.length) throw new Error('No he encontrado productos en el ticket.');
     reviewTicket(data);
-  } catch (e) { msg(e.message || 'No se pudo leer el ticket.'); }
+  } catch (e) {
+    if (e.error === 'quota') { S.scans = {...S.scans, used: e.used, limit: e.limit}; save(); msg(''); return premiumDlg(); }
+    msg(e.message || 'No se pudo leer el ticket.');
+  }
+}
+function premiumDlg() {
+  const sc = S.scans || {};
+  openDlg(`<div class="hd"><h2>SuperCompara Premium</h2>${X}</div>
+    <p>${sc.premium ? `Has usado tus ${sc.limit} escaneos de este mes.` : `Has usado tus ${sc.limit ?? 3} escaneos gratis de este mes.`} El mes que viene se renuevan.</p>
+    <div class="card"><b>Con Premium</b><ul style="margin:6px 0 0;padding-left:20px"><li>Hasta ${esc((window.SC_CONFIG || {}).premiumScans || 100)} tickets al mes leídos con IA</li><li>Alertas de bajada de precio (próximamente)</li><li>Histórico y estadísticas de gasto completas</li></ul></div>
+    <p class="mute">El pago estará disponible muy pronto. Mientras tanto, puedes usar <b>"Pegar texto"</b> gratis y sin límite.</p>
+    <button class="pri" data-act="close" style="width:100%">Entendido</button>`);
 }
 
 /* ---------- Vista: En tienda (registro rápido) ---------- */
@@ -548,23 +608,103 @@ function viewAjustes() {
   return `<h2>Ajustes</h2>
     <div class="card"><label for="home" style="margin-top:0">Mi súper habitual (para calcular el ahorro)</label><select id="home">${storeOpts(S.home, true)}</select>
     <label for="cp">Código postal</label><input id="cp" inputmode="numeric" maxlength="5" value="${esc(S.cfg.cp)}">
-    <p class="mute" style="margin-bottom:0">Se usará para traer los precios de tu zona automáticamente (próxima fase).</p></div>
-    <h3>Personas</h3><div class="card"><p class="mute" style="margin-top:0">Cada persona tiene su lista y sus tickets. El catálogo y los precios son comunes.</p>
+    <p class="mute" style="margin-bottom:0">Se usará para traer los precios de tu zona automáticamente.</p></div>
+    ${online() ? `<h3>Mi cuenta</h3><div class="card"><div class="row"><span class="grow"><b>${esc(me().name)}</b><div class="mute">${esc(CL.user.email)}</div></span><button data-act="user">Gestionar</button></div></div>`
+      : CL.enabled ? `<div class="banner">Estás usando la app sin cuenta: los datos solo están en este móvil. <button class="sm" data-act="login">Entrar o crear cuenta</button></div>` : ''}
+    ${online() ? '' : `<h3>Personas</h3><div class="card"><p class="mute" style="margin-top:0">Cada persona tiene su lista y sus tickets. El catálogo y los precios son comunes.</p>
       ${S.users.map(u => `<div class="item"><span class="grow">${esc(u.name)}${u.id === S.cur ? ' <span class="tag">activa</span>' : ''}</span>${S.users.length > 1 ? `<button class="sm" data-act="delUser" data-id="${esc(u.id)}">Borrar</button>` : ''}</div>`).join('')}
-      <form id="addUser" class="row" style="margin-top:10px"><input id="newUser" placeholder="Nombre" class="grow" style="width:auto"><button>Añadir</button></form></div>
-    <h3>Lectura de tickets con IA</h3><div class="card">
+      <form id="addUser" class="row" style="margin-top:10px"><input id="newUser" placeholder="Nombre" class="grow" style="width:auto"><button>Añadir</button></form></div>`}
+    ${online() || CL.enabled ? '' : `<h3>Lectura de tickets con IA</h3><div class="card">
       <p class="mute" style="margin-top:0">Usa Claude, de Anthropic. Crea una clave en console.anthropic.com (con unos pocos euros de saldo da para cientos de tickets). La clave se guarda solo en este dispositivo y solo se envía a Anthropic.</p>
       <label for="apiKey">Clave de API</label><input id="apiKey" type="password" autocomplete="off" placeholder="sk-ant-…" value="${esc(S.cfg.key)}">
-      <label for="model">Modelo</label><select id="model">${[['claude-opus-5-5','Claude Opus 5.5 · el más preciso (recomendado)'],['claude-sonnet-5-5','Claude Sonnet 5.5 · más barato'],['claude-haiku-5-5','Claude Haiku 5.5 · el más barato, menos preciso']].map(([v,t]) => `<option value="${v}"${S.cfg.model===v?' selected':''}>${t}</option>`).join('')}</select></div>
+      <label for="model">Modelo</label><select id="model">${[['claude-opus-5-5','Claude Opus 5.5 · el más preciso (recomendado)'],['claude-sonnet-5-5','Claude Sonnet 5.5 · más barato'],['claude-haiku-5-5','Claude Haiku 5.5 · el más barato, menos preciso']].map(([v,t]) => `<option value="${v}"${S.cfg.model===v?' selected':''}>${t}</option>`).join('')}</select></div>`}
     <h3>Supermercados</h3><div class="card">${S.stores.map(s => `<div class="item">${dot(s.id)}<span class="grow">${esc(s.name)}</span>
       <label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" data-act="storeOn" data-sid="${esc(s.id)}" ${s.on?'checked':''} class="chk"> Comparar</label></div>`).join('')}
       <form id="addStore" class="row" style="margin-top:10px"><input id="newStore" placeholder="Añadir otro súper" class="grow" style="width:auto"><button>Añadir</button></form></div>
     <h3>Copia de seguridad</h3><div class="card"><p class="mute" style="margin-top:0">Los datos se guardan en este dispositivo. Exporta una copia para no perderlos o para pasarlos a otro móvil.</p>
-      <div class="row"><button data-act="export">Exportar</button><label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label></div>
+       <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
-    <h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>
-    <p class="mute">SuperCompara · versión 0.2 (fase 2)</p>`;
+    ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
+    <p class="mute">SuperCompara · versión 0.3</p>`;
 }
+
+/* ---------- Cuenta ---------- */
+let booting = false, lastPull = 0, authMode = 'in';
+function viewLogin() {
+  const up = authMode === 'up';
+  return `<h2>${up ? 'Crea tu cuenta' : 'Entra en SuperCompara'}</h2>
+    <p class="mute">Con tu cuenta, tu lista y tus tickets se guardan en la nube y los precios que apuntáis se comparten entre todos: cuanta más gente, mejores comparaciones.</p>
+    <form id="authForm" class="card" autocomplete="on">
+      ${up ? `<label for="aName" style="margin-top:0">Tu nombre</label><input id="aName" autocomplete="given-name" required>` : ''}
+      <label for="aEmail"${up ? '' : ' style="margin-top:0"'}>Email</label><input id="aEmail" type="email" autocomplete="email" required>
+      <label for="aPass">Contraseña</label><input id="aPass" type="password" minlength="6" autocomplete="${up ? 'new-password' : 'current-password'}" required>
+      <button class="pri" style="width:100%;margin-top:14px">${up ? 'Crear cuenta' : 'Entrar'}</button>
+      <p class="mute" id="authMsg" role="status"></p>
+      <div class="row"><button type="button" class="ghost" data-act="authSwitch">${up ? 'Ya tengo cuenta' : 'Crear una cuenta nueva'}</button>${up ? '' : '<button type="button" class="ghost" data-act="forgot">He olvidado la contraseña</button>'}</div>
+    </form>
+    <button class="ghost" data-act="offline" style="width:100%">Usar sin cuenta (solo en este móvil)</button>`;
+}
+function applyPull(d) {
+  const id = CL.user.id;
+  S.products = d.products.map(p => ({...p, amount: +p.amount}));
+  S.prices = d.prices.map(e => ({...e, price: +e.price, amount: +e.amount}));
+  S.aliases = Object.fromEntries(d.aliases.map(a => [a.key, a.pid]));
+  S.users = [{id, name: d.profile.name || 'Yo'}]; S.cur = id;
+  S.lists = {[id]: d.list.map(i => ({pid: i.pid, qty: +i.qty, done: !!i.done}))};
+  S.tickets = d.tickets.map(t => ({...t, uid: id, total: +t.total}));
+  if (d.profile.home) S.home = d.profile.home;
+  if (d.profile.cp) S.cfg.cp = d.profile.cp;
+  S.scans = d.scans; S.sample = false; S.syncedUid = id;
+  lastPull = Date.now(); save();
+}
+async function pullNow(quiet) {
+  try { applyPull(await CL.pull()); }
+  catch (e) { if (!quiet) toast('Sin conexión: muestro los datos guardados en el móvil.'); }
+}
+async function afterLogin() {
+  if (booting) return;
+  // ¿Hay datos propios en este móvil que todavía no están en la cuenta?
+  const local = !S.sample && S.syncedUid !== CL.user.id && (S.products.length || S.tickets.length) ? JSON.parse(JSON.stringify(S)) : null;
+  booting = true; render();
+  await pullNow();
+  booting = false; render();
+  if (local) openDlg(`<div class="hd"><h2>Datos de este móvil</h2>${X}</div>
+    <p>Tienes <b>${local.products.length} productos</b> y <b>${local.tickets.length} tickets</b> guardados en este móvil. ¿Los subo a tu cuenta?</p>
+    <button class="pri" data-act="uploadLocal" style="width:100%">Subir a mi cuenta</button><button class="ghost" data-act="close" style="width:100%;margin-top:8px">No, gracias</button>`), uploadLocal.data = local;
+}
+async function uploadLocal() {
+  const L0 = uploadLocal.data; if (!L0) return;
+  const have = new Set(S.products.map(p => p.id));
+  for (const p of L0.products) if (!have.has(p.id)) { S.products.push(p); await syncPhoto(p); }
+  const hp = new Set(S.prices.map(e => e.id));
+  L0.prices.filter(e => !hp.has(e.id)).forEach(e => { S.prices.push(e); sync.price(e); });
+  Object.entries(L0.aliases || {}).forEach(([k, v]) => { if (!S.aliases[k]) { S.aliases[k] = v; sync.alias(k, v); } });
+  (L0.lists[L0.cur] || []).forEach(it => { if (!L().some(i => i.pid === it.pid)) { L().push(it); sync.item(it); } });
+  L0.tickets.filter(t => t.uid === L0.cur && !S.tickets.some(x => x.id === t.id)).forEach(t => { t.uid = S.cur; S.tickets.push(t); sync.ticket(t); });
+  save(); uploadLocal.data = null; closeDlg(); render();
+  await CL.flush(); toast('Datos subidos a tu cuenta');
+}
+function accountDlg() {
+  openDlg(`<div class="hd"><h2>Mi cuenta</h2>${X}</div>
+    <p class="mute" style="margin-top:0">${esc(CL.user.email)}</p>
+    <label for="myName">Nombre</label><input id="myName" value="${esc(me().name)}">
+    ${S.scans ? `<div class="card" style="margin-top:14px"><b>${S.scans.premium ? 'Premium' : 'Plan gratuito'}</b><div class="mute">${S.scans.used} de ${S.scans.limit} escaneos de ticket usados este mes</div>${S.scans.premium ? '' : '<button class="sm" data-act="premium" style="margin-top:8px">Ver Premium</button>'}</div>` : ''}
+    <div class="row" style="margin-top:14px"><button data-act="refresh" class="grow">Actualizar datos</button><button data-act="logout">Cerrar sesión</button></div>
+    ${CL.pending() ? `<p class="mute">${CL.pending()} cambios pendientes de enviar (se envían al recuperar la conexión).</p>` : ''}`);
+}
+async function boot() {
+  if (!CL.enabled) return render();
+  CL.onAuth((ev, u) => {
+    if (ev === 'PASSWORD_RECOVERY') openDlg(`<div class="hd"><h2>Nueva contraseña</h2>${X}</div><form id="newPass"><input id="np" type="password" minlength="6" autocomplete="new-password" required><button class="pri" style="width:100%;margin-top:10px">Guardar</button></form>`);
+    if (ev === 'SIGNED_IN' && u && S.syncedUid !== u.id && !booting) afterLogin();
+  });
+  try { await CL.session(); } catch (e) {}
+  if (CL.user) { S.offline = false; if (S.syncedUid === CL.user.id) { render(); pullNow(true).then(render); } else await afterLogin(); }
+  else render();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && online() && Date.now() - lastPull > 60e3) pullNow(true).then(() => { if (!$('#dlg').open) render(); });
+});
 
 /* ---------- Escáner de códigos ---------- */
 let scanCb = null, stream = null, zx = null, scanning = false;
@@ -671,7 +811,7 @@ function userDlg() {
 function addToList(pid, qty = 1) {
   const it = L().find(i => i.pid === pid);
   if (it) it.qty += qty; else L().push({pid, qty, done:false});
-  save(); toast(`Añadido a la lista de ${me().name}`);
+  sync.item(L().find(i => i.pid === pid)); save(); toast(`Añadido a la lista de ${me().name}`);
 }
 function confirmTwice(b, txt) { if (b.dataset.sure) return true; b.dataset.sure = 1; b.textContent = txt; return false; }
 document.addEventListener('click', e => {
@@ -680,12 +820,24 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act, pid = b.dataset.pid, id = b.dataset.id;
   if (a === 'close') return closeDlg();
-  if (a === 'user') return userDlg();
+  if (a === 'user') return needLogin() ? render() : online() ? accountDlg() : userDlg();
+  if (a === 'premium') return premiumDlg();
+  if (a === 'offline') { S.offline = true; save(); return render(); }
+  if (a === 'login') { S.offline = false; save(); closeDlg(); return render(); }
+  if (a === 'authSwitch') { authMode = authMode === 'up' ? 'in' : 'up'; return render(); }
+  if (a === 'forgot') {
+    const em = $('#aEmail').value.trim(); if (!em) return ($('#authMsg').textContent = 'Escribe tu email arriba y vuelve a pulsar.');
+    CL.resetPassword(em).then(() => $('#authMsg').textContent = 'Te he enviado un email para cambiar la contraseña.', er => $('#authMsg').textContent = er.message);
+    return;
+  }
+  if (a === 'logout') { if (!confirmTwice(b, '¿Cerrar sesión? Pulsa otra vez')) return; CL.signOut().finally(() => { S = blank(); save(); closeDlg(); render(); }); return; }
+  if (a === 'refresh') { closeDlg(); booting = true; render(); pullNow().finally(() => { booting = false; render(); toast('Datos actualizados'); }); return; }
+  if (a === 'uploadLocal') { b.disabled = true; b.textContent = 'Subiendo…'; return uploadLocal(); }
   if (a === 'pickUser') { S.cur = id; save(); closeDlg(); render(); return toast(`Hola, ${me().name}`); }
-  if (a === 'toggle') { const it = L().find(i => i.pid === pid); it.done = b.checked; save(); return render(); }
-  if (a === 'qty') { const it = L().find(i => i.pid === pid); it.qty = Math.max(0, it.qty + +b.dataset.d); if (!it.qty) S.lists[S.cur] = L().filter(i => i !== it); save(); return render(); }
-  if (a === 'clearDone') { S.lists[S.cur] = L().filter(i => !i.done); save(); return render(); }
-  if (a === 'clearList') { if (!confirmTwice(b, '¿Seguro? Pulsa otra vez')) return; S.lists[S.cur] = []; save(); return render(); }
+  if (a === 'toggle') { const it = L().find(i => i.pid === pid); it.done = b.checked; sync.item(it); save(); return render(); }
+  if (a === 'qty') { const it = L().find(i => i.pid === pid); it.qty = Math.max(0, it.qty + +b.dataset.d); if (!it.qty) { S.lists[S.cur] = L().filter(i => i !== it); sync.delItem(pid); } else sync.item(it); save(); return render(); }
+  if (a === 'clearDone') { L().filter(i => i.done).forEach(i => sync.delItem(i.pid)); S.lists[S.cur] = L().filter(i => !i.done); save(); return render(); }
+  if (a === 'clearList') { if (!confirmTwice(b, '¿Seguro? Pulsa otra vez')) return; L().forEach(i => sync.delItem(i.pid)); S.lists[S.cur] = []; save(); return render(); }
   if (a === 'cat') { catFilter = b.dataset.c; return render(); }
   if (a === 'newProd') { afterSave = null; return openDlg(prodForm()); }
   if (a === 'openProd') return prodDetail(pid);
@@ -696,9 +848,9 @@ document.addEventListener('click', e => {
     if (!confirmTwice(b, '¿Borrar? Pulsa otra vez')) return;
     S.products = S.products.filter(p => p.id !== pid); S.prices = S.prices.filter(x => x.pid !== pid);
     for (const k in S.lists) S.lists[k] = S.lists[k].filter(i => i.pid !== pid);
-    save(); closeDlg(); toast('Producto borrado'); return render();
+    sync.delProd(pid); save(); closeDlg(); toast('Producto borrado'); return render();
   }
-  if (a === 'delPrice') { S.prices = S.prices.filter(x => x.id !== id); save(); prodDetail(pid); return render(); }
+  if (a === 'delPrice') { S.prices = S.prices.filter(x => x.id !== id); sync.delPrice(id); save(); prodDetail(pid); return render(); }
   if (a === 'scanFind') return scan(code => handleEan(code, 'find'));
   if (a === 'scanForm') return scan(code => { $('#fEan').value = code; lookupInForm(code); });
   if (a === 'scanShop') return scan(code => handleEan(code, 'shop'));
@@ -711,8 +863,8 @@ document.addEventListener('click', e => {
   if (a === 'parseText') { const d = parseTicketText($('#ticketText').value); if (!d.lines.length) return toast('No encontré líneas con precio'); return reviewTicket(d); }
   if (a === 'saveTicket') return saveDraft();
   if (a === 'openTicket') return ticketDetail(id);
-  if (a === 'ticketToList') { const t = S.tickets.find(x => x.id === id); t.lines.forEach(l => { if (prod(l.pid) && !L().some(i => i.pid === l.pid)) L().push({pid: l.pid, qty: Math.max(1, Math.round(l.qty)), done: false}); }); save(); closeDlg(); tab = 'lista'; render(); return toast('Ticket copiado a tu lista'); }
-  if (a === 'delTicket') { if (!confirmTwice(b, '¿Borrar ticket? Pulsa otra vez')) return; S.tickets = S.tickets.filter(x => x.id !== id); save(); closeDlg(); return render(); }
+  if (a === 'ticketToList') { const t = S.tickets.find(x => x.id === id); t.lines.forEach(l => { if (prod(l.pid) && !L().some(i => i.pid === l.pid)) { const it = {pid: l.pid, qty: Math.max(1, Math.round(l.qty)), done: false}; L().push(it); sync.item(it); } }); save(); closeDlg(); tab = 'lista'; render(); return toast('Ticket copiado a tu lista'); }
+  if (a === 'delTicket') { if (!confirmTwice(b, '¿Borrar ticket? Pulsa otra vez')) return; S.tickets = S.tickets.filter(x => x.id !== id); sync.delTicket(id); save(); closeDlg(); return render(); }
   if (a === 'delUser') {
     if (!confirmTwice(b, '¿Seguro?')) return;
     S.users = S.users.filter(u => u.id !== id); delete S.lists[id]; S.tickets = S.tickets.filter(t => t.uid !== id);
@@ -737,11 +889,21 @@ function shopResults(q) {
 document.addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target;
+  if (f.id === 'authForm') {
+    const em = $('#aEmail').value.trim(), pw = $('#aPass').value, m = $('#authMsg'), btn = f.querySelector('button.pri');
+    btn.disabled = true; m.textContent = authMode === 'up' ? 'Creando tu cuenta…' : 'Entrando…';
+    const es = er => /invalid login/i.test(er.message) ? 'Email o contraseña incorrectos.' : /not confirmed/i.test(er.message) ? 'Confirma tu email: revisa tu correo (y la carpeta de spam).' : /already registered/i.test(er.message) ? 'Ya existe una cuenta con ese email.' : er.message;
+    (authMode === 'up' ? CL.signUp(em, pw, $('#aName').value.trim()) : CL.signIn(em, pw))
+      .then(d => { if (authMode === 'up' && !d.session) { m.textContent = 'Te he enviado un email para confirmar la cuenta. Ábrelo y vuelve aquí.'; authMode = 'in'; } else return afterLogin(); })
+      .catch(er => { m.textContent = es(er); }).finally(() => { btn.disabled = false; });
+    return;
+  }
+  if (f.id === 'newPass') { CL.updatePassword($('#np').value).then(() => { closeDlg(); toast('Contraseña cambiada'); }, er => toast(er.message)); return; }
   if (f.id === 'addList') {
     const name = $('#addListName').value.trim(), qty = Math.max(1, +$('#addListQty').value || 1);
     if (!name) return;
     let p = S.products.find(x => x.name.toLowerCase() === name.toLowerCase());
-    if (!p) { p = {id: uid(), name, brand:'', cat:'Otros', amount:1, unit:'ud', ean:'', img:''}; S.products.push(p); }
+    if (!p) { p = {id: uid(), name, brand:'', cat:'Otros', amount:1, unit:'ud', ean:'', img:''}; S.products.push(p); sync.prod(p); }
     addToList(p.id, qty); return render();
   }
   if (f.id === 'prodForm') {
@@ -749,7 +911,7 @@ document.addEventListener('submit', e => {
     if (!data.name) return;
     let pid = f.dataset.pid;
     if (pid) Object.assign(prod(pid), data); else { pid = uid(); S.products.push({id: pid, ...data}); }
-    save(); render(); toast('Producto guardado');
+    syncPhoto(prod(pid)); save(); render(); toast('Producto guardado');
     const cb = afterSave; afterSave = null;
     return cb ? cb(pid) : prodDetail(pid);
   }
@@ -757,8 +919,8 @@ document.addEventListener('submit', e => {
     const price = num($('#pPrice').value);
     if (!(price > 0)) return;
     const pid = f.dataset.pid, sid = $('#pStore').value;
-    S.prices.push({id: uid(), pid, sid, price, amount: +$('#pAmt').value || 1, unit: $('#pUnit').value, brand: $('#pBrand').value.trim(), ean: f.dataset.ean || '', date: $('#pDate').value || today(), offer: $('#pOffer').value.trim()});
-    save(); toast(`Precio guardado en ${store(sid).name}`);
+    const e = {id: uid(), pid, sid, price, amount: +$('#pAmt').value || 1, unit: $('#pUnit').value, brand: $('#pBrand').value.trim(), ean: f.dataset.ean || '', date: $('#pDate').value || today(), offer: $('#pOffer').value.trim()};
+    S.prices.push(e); sync.price(e); save(); toast(`Precio guardado en ${store(sid).name}`);
     if (f.dataset.shop) { closeDlg(); render(); return; }
     prodDetail(pid); return render();
   }
@@ -774,14 +936,15 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('change', async e => {
   const t = e.target;
-  if (t.id === 'home') { S.home = t.value; save(); toast('Súper habitual guardado'); }
-  if (t.id === 'cp') { S.cfg.cp = t.value.replace(/\D/g, '').slice(0, 5); save(); }
+  if (t.id === 'home') { S.home = t.value; sync.profile(); save(); toast('Súper habitual guardado'); }
+  if (t.id === 'cp') { S.cfg.cp = t.value.replace(/\D/g, '').slice(0, 5); sync.profile(); save(); }
+  if (t.id === 'myName') { me().name = t.value.trim() || me().name; sync.profile(); save(); render(); }
   if (t.id === 'apiKey') { S.cfg.key = t.value.trim(); save(); toast(S.cfg.key ? 'Clave guardada' : 'Clave borrada'); }
   if (t.id === 'model') { S.cfg.model = t.value; save(); }
   if (t.id === 'shopStore') { shopStore = t.value; render(); }
   if (t.dataset.act === 'storeOn') { store(t.dataset.sid).on = t.checked; save(); render(); }
   if (t.id === 'scanFile' && t.files[0]) decodeImage(t.files[0]);
-  if (t.id === 'ticketFile' && t.files[0]) { handleTicketFile(t.files[0]); t.value = ''; }
+  if (t.id === 'ticketFile' && t.files.length) { handleTicketFiles(t.files); t.value = ''; }
   if (t.id === 'fEan' && t.value.length >= 8) lookupInForm(t.value.replace(/\D/g, ''));
   if (t.id === 'fCat' && !$('#fImg').value) $('#fPrev').innerHTML = `<span class="pic big ph">${catArt(t.value)}</span>`;
   if (t.id === 'fPhoto' && t.files[0]) {
@@ -809,6 +972,6 @@ $('#scanDlg').addEventListener('close', stopScan);
 $('#scanOk').addEventListener('click', () => gotCode($('#scanManual').value));
 $('#scanManual').addEventListener('keydown', e => { if (e.key === 'Enter') gotCode(e.target.value); });
 
-render();
+boot();
 try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 }
