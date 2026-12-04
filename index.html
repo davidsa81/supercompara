@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#d7262e">
+<title>SuperCompara</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: práctica y directa, como la hoja de ofertas del buzón: precios grandes, cero adorno.
+   IDEA: un ticket de caja — filas con precio alineado a la derecha, total en negrita.
+   PICTURE: la propia lista optimizada: el ahorro en grande arriba y las tiendas como columnas de ticket.
+   COLOUR and TYPE: blanco papel, tinta casi negra, rojo etiqueta de oferta #d7262e; Archivo ancho para cifras.
+   LAYOUT: una columna de móvil (máx. 760px), barra de pestañas inferior fija, hojas modales para detalle. */
+:root{color-scheme:light dark;--bg:light-dark(#f4f3ef,#121212);--card:light-dark(#fff,#1d1d1d);--ink:light-dark(#141414,#efefea);--mute:light-dark(#6b6b66,#a3a39c);--line:light-dark(#e2e0d8,#2e2e2b);--red:#d7262e;--redbg:light-dark(#fde8e8,#3a1616);--ok:light-dark(#11703a,#5fd08e);--okbg:light-dark(#e3f4e9,#143322)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip;padding-bottom:84px}
+header{background:var(--red);color:#fff;padding:14px max(4vw,16px) 12px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:5}
+header h1{margin:0;font-size:22px;font-stretch:118%;font-weight:800;letter-spacing:-.01em;flex:1}
+header small{opacity:.85;font-size:13px;white-space:nowrap}
+@media(max-width:440px){header small{display:none}}
+main{max-width:760px;margin:0 auto;padding:16px max(4vw,14px)}
+h2{font-size:28px;line-height:1.1;margin:8px 0 12px;font-stretch:112%;text-wrap:balance}
+h3{font-size:17px;margin:18px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.grow{flex:1}
+.mute{color:var(--mute);font-size:14px}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.big{font-size:clamp(34px,9vw,52px);font-weight:800;font-stretch:120%;line-height:1}
+button,.btn{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button.pri{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+button.ghost{background:transparent;border-color:transparent;padding:8px 10px}
+button.sm{min-height:36px;padding:4px 10px;font-size:14px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #f5a623;outline-offset:2px}
+input,select,textarea{font:inherit;font-size:16px;min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%}
+textarea{min-height:120px;font-size:13px}
+label{display:block;font-size:14px;color:var(--mute);margin:10px 0 4px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.grid3{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:10px}
+nav.tabs{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);display:flex;z-index:6;padding-bottom:env(safe-area-inset-bottom)}
+nav.tabs button{flex:1;border:0;border-radius:0;background:none;min-height:62px;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:2px;color:var(--mute)}
+nav.tabs button.on{color:var(--red);font-weight:700}
+nav.tabs svg{width:24px;height:24px}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;flex:none;vertical-align:middle}
+.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:8px}
+.chip{flex:none;min-height:36px;padding:4px 12px;border-radius:99px;font-size:14px}
+.chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.item{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px dashed var(--line)}
+.item:first-child{border-top:0}
+.item .name{font-weight:600}
+.item.done .name{text-decoration:line-through;color:var(--mute)}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;background:var(--okbg);color:var(--ok);font-weight:700;white-space:nowrap}
+.tag.warn{background:var(--redbg);color:var(--red)}
+.ticket{background:var(--card);border-radius:4px;padding:16px;margin-bottom:12px;border:1px solid var(--line);box-shadow:0 1px 0 var(--line);position:relative}
+.ticket::after{content:"";position:absolute;left:0;right:0;bottom:-8px;height:8px;background:radial-gradient(circle at 6px 0,transparent 6px,var(--card) 6.5px) -6px 0/12px 8px repeat-x}
+.ticket h4{margin:0 0 6px;font-size:15px;display:flex;align-items:center;gap:8px}
+.tl{display:flex;justify-content:space-between;gap:10px;font-size:15px;padding:2px 0}
+.tl.tot{border-top:2px solid var(--ink);margin-top:6px;padding-top:6px;font-weight:800}
+.opt{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+@media(min-width:640px){.opt.cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}
+th{font-size:13px;color:var(--mute);font-weight:600}
+td.num,th.num{text-align:right}
+tr.best td{background:var(--okbg)}
+dialog{border:0;border-radius:18px 18px 0 0;padding:0;width:100%;max-width:760px;max-height:92vh;margin:auto auto 0;background:var(--bg);color:var(--ink)}
+@media(min-width:800px){dialog{border-radius:18px;margin:auto}}
+dialog::backdrop{background:#0008}
+.sheet{padding:18px max(4vw,16px) 24px}
+.sheet .hd{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.sheet .hd h2{flex:1;margin:0;font-size:22px}
+#video{width:100%;border-radius:12px;background:#000;aspect-ratio:4/3;object-fit:cover}
+.banner{background:var(--redbg);color:var(--ink);border-radius:12px;padding:10px 12px;font-size:14px;margin-bottom:12px}
+.empty{text-align:center;padding:28px 12px;color:var(--mute)}
+.toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:15px;z-index:20;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.on{opacity:1}
+.thumb{width:44px;height:44px;border-radius:8px;object-fit:cover;flex:none;background:var(--line)}
+@media(max-width:600px){h2{font-size:24px}.grid3{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.grid3>:first-child{grid-column:1/-1}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><use href="#logo"/></svg>
+  <h1>SuperCompara</h1>
+  <small id="hdrInfo"></small>
+</header>
+<main id="view"><p class="empty">Cargando…</p></main>
+
+<nav class="tabs" aria-label="Secciones">
+  <button data-tab="lista"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Lista</button>
+  <button data-tab="productos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5v14M7 5v14M11 5v14M14 5v14M18 5v14M21 5v14"/></svg>Productos</button>
+  <button data-tab="tienda"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l1.5-5h15L21 9M3 9h18v2a3 3 0 01-6 0 3 3 0 01-6 0 3 3 0 01-6 0zM5 13v7h14v-7"/></svg>En tienda</button>
+  <button data-tab="ajustes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>Ajustes</button>
+</nav>
+
+<dialog id="dlg"><div class="sheet" id="dlgBody"></div></dialog>
+
+<dialog id="scanDlg"><div class="sheet">
+  <div class="hd"><h2>Escanear código</h2><button class="ghost" id="scanClose" aria-label="Cerrar">✕</button></div>
+  <video id="video" playsinline muted></video>
+  <p class="mute" id="scanMsg">Apunta al código de barras.</p>
+  <label for="scanFile">¿No va la cámara? Haz o elige una foto del código</label>
+  <input type="file" id="scanFile" accept="image/*" capture="environment">
+  <label for="scanManual">O escríbelo</label>
+  <div class="row"><input id="scanManual" inputmode="numeric" placeholder="8410000000000" class="grow" style="width:auto"><button class="pri" id="scanOk">Usar</button></div>
+</div></dialog>
+
+<div class="toast" id="toast" role="status"></div>
+
+<svg width="0" height="0" style="position:absolute"><defs>
+  <symbol id="logo" viewBox="0 0 64 64"><rect x="6" y="4" width="52" height="56" rx="6" fill="#fff"/><path d="M14 16h4v26h-4zM21 16h2v26h-2zM26 16h5v26h-5zM34 16h2v26h-2zM39 16h3v26h-3zM45 16h5v26h-5z" fill="#141414"/><path d="M14 48h36" stroke="#d7262e" stroke-width="4" stroke-linecap="round"/></symbol>
+</defs></svg>
+
+<script src="app.js"></script>
+</body>
+</html>
