@@ -235,7 +235,8 @@ create policy &quot;cambiar fotos propias&quot; on storage.objects for update to
 <ol><li>Menú izquierdo → <b>Edge Functions</b> → <b>Deploy a new function</b> → <b>Via Editor</b>.</li>
 <li>Nombre de la función: <code>scan-ticket</code> (exactamente así).</li>
 <li>Borra el código de ejemplo, pulsa <b>Copiar</b> aquí abajo, pégalo y pulsa <b>Deploy function</b>.</li>
-<li><b>Edge Functions → Secrets</b> → <b>Add new secret</b>: nombre <code>ANTHROPIC_API_KEY</code>, valor la clave del paso 4.</li></ol>
+<li><b>Edge Functions → Secrets</b> → <b>Add new secret</b>: nombre <code>ANTHROPIC_API_KEY</code>, valor la clave del paso 4 (empieza por <code>sk-ant-</code>).</li></ol>
+<p class="note warn">Tiene que ser una clave de <b>Anthropic</b> (Claude). Las claves de ChatGPT/OpenAI (<code>sk-proj-…</code>) no sirven.</p>
 <details><summary><span>index.ts (código de la función)</span></summary><pre id="c-fn">// SuperCompara · función &quot;scan-ticket&quot; (Supabase Edge Function)
 // Lee un ticket (fotos o PDF) con Claude y devuelve sus líneas en JSON.
 // La clave de Anthropic vive aquí, como secreto del servidor: nunca llega al móvil.
@@ -243,6 +244,8 @@ create policy &quot;cambiar fotos propias&quot; on storage.objects for update to
 // Secretos (Supabase → Edge Functions → Secrets):
 //   ANTHROPIC_API_KEY        obligatorio
 //   ANTHROPIC_MODEL          opcional, por defecto claude-opus-5-5
+//   ANTHROPIC_EFFORT         opcional: low | medium | high (por defecto low: transcribir un ticket no necesita
+//                            razonar mucho y así responde antes)
 //   FREE_SCANS_PER_MONTH     opcional, por defecto 3
 //   PREMIUM_SCANS_PER_MONTH  opcional, por defecto 100 (uso razonable, para controlar el coste)
 
@@ -301,6 +304,21 @@ const IMG_TYPES = [&quot;image/jpeg&quot;, &quot;image/png&quot;, &quot;image/we
 Deno.serve(async (req) =&gt; {
   if (req.method === &quot;OPTIONS&quot;) return new Response(&quot;ok&quot;, { headers: CORS });
   if (req.method !== &quot;POST&quot;) return json({ error: &quot;method&quot; }, 405);
+  try {
+    return await handle(req);
+  } catch (e) {
+    // Cualquier fallo inesperado vuelve con un mensaje claro (y queda en los logs de la función).
+    console.error(&quot;scan-ticket&quot;, e);
+    return json({ error: &quot;internal&quot;, message: `Error interno de la función: ${e instanceof Error ? e.message : String(e)}` }, 500);
+  }
+});
+
+async function handle(req: Request): Promise&lt;Response&gt; {
+  const key = Deno.env.get(&quot;ANTHROPIC_API_KEY&quot;) ?? &quot;&quot;;
+  if (!key) return json({ error: &quot;config&quot;, message: &quot;Falta el secreto ANTHROPIC_API_KEY en Supabase (Edge Functions → Secrets).&quot; }, 500);
+  if (!key.startsWith(&quot;sk-ant-&quot;)) {
+    return json({ error: &quot;config&quot;, message: &quot;El secreto ANTHROPIC_API_KEY no es una clave de Anthropic (deben empezar por sk-ant-). Las claves de ChatGPT/OpenAI no sirven.&quot; }, 500);
+  }
 
   const url = Deno.env.get(&quot;SUPABASE_URL&quot;)!;
   const admin = createClient(url, Deno.env.get(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;)!);
@@ -339,23 +357,30 @@ Deno.serve(async (req) =&gt; {
 
   // 4. Leer el ticket con Claude.
   const model = Deno.env.get(&quot;ANTHROPIC_MODEL&quot;) ?? &quot;claude-opus-5-5&quot;;
-  const client = new Anthropic({ apiKey: Deno.env.get(&quot;ANTHROPIC_API_KEY&quot;) });
+  const client = new Anthropic({ apiKey: key });
+  const effort = Deno.env.get(&quot;ANTHROPIC_EFFORT&quot;) ?? &quot;low&quot;;
   const params: Record&lt;string, unknown&gt; = {
-    model, max_tokens: 16000,
-    output_config: { effort: &quot;medium&quot;, format: { type: &quot;json_schema&quot;, schema: SCHEMA } },
+    model, max_tokens: 32000,
+    output_config: { effort, format: { type: &quot;json_schema&quot;, schema: SCHEMA } },
     messages: [{ role: &quot;user&quot;, content }],
   };
   // Si el modelo rechaza la petición, la API la reintenta con otro (Haiku no lo admite).
   if (!model.includes(&quot;haiku&quot;)) { params.betas = [&quot;server-side-fallback-2026-07-01&quot;]; params.fallbacks = &quot;default&quot;; }
 
   let r;
+  const t0 = Date.now();
   try {
-    r = await client.beta.messages.create(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
+    // En streaming la conexión con Anthropic no se queda parada mientras escribe un ticket largo.
+    r = await client.beta.messages.stream(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming).finalMessage();
   } catch (e) {
-    if (e instanceof Anthropic.RateLimitError) return json({ error: &quot;busy&quot;, message: &quot;Servicio saturado, prueba en un minuto.&quot; }, 503);
-    if (e instanceof Anthropic.APIError) { console.error(&quot;anthropic&quot;, e.status, e.message); return json({ error: &quot;ai&quot;, message: &quot;Error del servicio de IA.&quot; }, 502); }
+    if (e instanceof Anthropic.AuthenticationError) return json({ error: &quot;config&quot;, message: &quot;La clave ANTHROPIC_API_KEY no es válida.&quot; }, 500);
+    if (e instanceof Anthropic.PermissionDeniedError) return json({ error: &quot;config&quot;, message: &quot;La clave de Anthropic no tiene permiso o no hay saldo.&quot; }, 500);
+    if (e instanceof Anthropic.RateLimitError) return json({ error: &quot;busy&quot;, message: &quot;Servicio de IA saturado, prueba en un minuto.&quot; }, 503);
+    if (e instanceof Anthropic.BadRequestError) { console.error(&quot;anthropic 400&quot;, e.message); return json({ error: &quot;ai&quot;, message: `La IA rechazó la petición: ${e.message}` }, 502); }
+    if (e instanceof Anthropic.APIError) { console.error(&quot;anthropic&quot;, e.status, e.message); return json({ error: &quot;ai&quot;, message: `Error del servicio de IA (${e.status ?? &quot;sin conexión&quot;}).` }, 502); }
     throw e;
   }
+  console.log(`ticket leído en ${Math.round((Date.now() - t0) / 1000)} s, modelo ${r.model}, tokens ${r.usage.input_tokens}/${r.usage.output_tokens}`);
   if (r.stop_reason === &quot;refusal&quot;) return json({ error: &quot;ai&quot;, message: &quot;No se ha podido procesar este ticket.&quot; }, 422);
   if (r.stop_reason === &quot;max_tokens&quot;) return json({ error: &quot;ai&quot;, message: &quot;Ticket demasiado largo.&quot; }, 422);
   const text = r.content.find((b) =&gt; b.type === &quot;text&quot;);
@@ -369,10 +394,10 @@ Deno.serve(async (req) =&gt; {
     input_tokens: r.usage.input_tokens ?? 0, output_tokens: r.usage.output_tokens ?? 0,
   });
   return json({ ticket, used: used + 1, limit, premium });
-});
+}
 </pre>
 <div class="copybar"><button data-copy="c-fn">Copiar código</button><span class="ok" aria-live="polite"></span></div></details>
-<p class="note">Secretos opcionales: <code>ANTHROPIC_MODEL</code> (por defecto <code>claude-opus-5-5</code>), <code>FREE_SCANS_PER_MONTH</code> (por defecto 3) y <code>PREMIUM_SCANS_PER_MONTH</code> (por defecto 100).</p>
+<p class="note">Secretos opcionales: <code>ANTHROPIC_MODEL</code> (por defecto <code>claude-opus-5-5</code>), <code>ANTHROPIC_EFFORT</code> (por defecto <code>low</code>), <code>FREE_SCANS_PER_MONTH</code> (por defecto 3) y <code>PREMIUM_SCANS_PER_MONTH</code> (por defecto 100).</p>
 </div></section>
 
 <section class="step"><div class="n">6</div><div>

@@ -5,6 +5,8 @@
 // Secretos (Supabase → Edge Functions → Secrets):
 //   ANTHROPIC_API_KEY        obligatorio
 //   ANTHROPIC_MODEL          opcional, por defecto claude-opus-5-5
+//   ANTHROPIC_EFFORT         opcional: low | medium | high (por defecto low: transcribir un ticket no necesita
+//                            razonar mucho y así responde antes)
 //   FREE_SCANS_PER_MONTH     opcional, por defecto 3
 //   PREMIUM_SCANS_PER_MONTH  opcional, por defecto 100 (uso razonable, para controlar el coste)
 
@@ -63,6 +65,21 @@ const IMG_TYPES = ["image/jpeg", "image/png", "image/webp"];
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "method" }, 405);
+  try {
+    return await handle(req);
+  } catch (e) {
+    // Cualquier fallo inesperado vuelve con un mensaje claro (y queda en los logs de la función).
+    console.error("scan-ticket", e);
+    return json({ error: "internal", message: `Error interno de la función: ${e instanceof Error ? e.message : String(e)}` }, 500);
+  }
+});
+
+async function handle(req: Request): Promise<Response> {
+  const key = Deno.env.get("ANTHROPIC_API_KEY") ?? "";
+  if (!key) return json({ error: "config", message: "Falta el secreto ANTHROPIC_API_KEY en Supabase (Edge Functions → Secrets)." }, 500);
+  if (!key.startsWith("sk-ant-")) {
+    return json({ error: "config", message: "El secreto ANTHROPIC_API_KEY no es una clave de Anthropic (deben empezar por sk-ant-). Las claves de ChatGPT/OpenAI no sirven." }, 500);
+  }
 
   const url = Deno.env.get("SUPABASE_URL")!;
   const admin = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -101,23 +118,30 @@ Deno.serve(async (req) => {
 
   // 4. Leer el ticket con Claude.
   const model = Deno.env.get("ANTHROPIC_MODEL") ?? "claude-opus-5-5";
-  const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
+  const client = new Anthropic({ apiKey: key });
+  const effort = Deno.env.get("ANTHROPIC_EFFORT") ?? "low";
   const params: Record<string, unknown> = {
-    model, max_tokens: 16000,
-    output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA } },
+    model, max_tokens: 32000,
+    output_config: { effort, format: { type: "json_schema", schema: SCHEMA } },
     messages: [{ role: "user", content }],
   };
   // Si el modelo rechaza la petición, la API la reintenta con otro (Haiku no lo admite).
   if (!model.includes("haiku")) { params.betas = ["server-side-fallback-2026-07-01"]; params.fallbacks = "default"; }
 
   let r;
+  const t0 = Date.now();
   try {
-    r = await client.beta.messages.create(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
+    // En streaming la conexión con Anthropic no se queda parada mientras escribe un ticket largo.
+    r = await client.beta.messages.stream(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming).finalMessage();
   } catch (e) {
-    if (e instanceof Anthropic.RateLimitError) return json({ error: "busy", message: "Servicio saturado, prueba en un minuto." }, 503);
-    if (e instanceof Anthropic.APIError) { console.error("anthropic", e.status, e.message); return json({ error: "ai", message: "Error del servicio de IA." }, 502); }
+    if (e instanceof Anthropic.AuthenticationError) return json({ error: "config", message: "La clave ANTHROPIC_API_KEY no es válida." }, 500);
+    if (e instanceof Anthropic.PermissionDeniedError) return json({ error: "config", message: "La clave de Anthropic no tiene permiso o no hay saldo." }, 500);
+    if (e instanceof Anthropic.RateLimitError) return json({ error: "busy", message: "Servicio de IA saturado, prueba en un minuto." }, 503);
+    if (e instanceof Anthropic.BadRequestError) { console.error("anthropic 400", e.message); return json({ error: "ai", message: `La IA rechazó la petición: ${e.message}` }, 502); }
+    if (e instanceof Anthropic.APIError) { console.error("anthropic", e.status, e.message); return json({ error: "ai", message: `Error del servicio de IA (${e.status ?? "sin conexión"}).` }, 502); }
     throw e;
   }
+  console.log(`ticket leído en ${Math.round((Date.now() - t0) / 1000)} s, modelo ${r.model}, tokens ${r.usage.input_tokens}/${r.usage.output_tokens}`);
   if (r.stop_reason === "refusal") return json({ error: "ai", message: "No se ha podido procesar este ticket." }, 422);
   if (r.stop_reason === "max_tokens") return json({ error: "ai", message: "Ticket demasiado largo." }, 422);
   const text = r.content.find((b) => b.type === "text");
@@ -131,4 +155,4 @@ Deno.serve(async (req) => {
     input_tokens: r.usage.input_tokens ?? 0, output_tokens: r.usage.output_tokens ?? 0,
   });
   return json({ ticket, used: used + 1, limit, premium });
-});
+}

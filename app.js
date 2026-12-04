@@ -564,9 +564,11 @@ async function handleTicketFiles(list) {
       if (f.type === 'application/pdf') { if (f.size > 10e6) throw new Error('El PDF es demasiado grande.'); out.push({type: f.type, data: await toB64(f)}); }
       else out.push({type: 'image/jpeg', data: (await shrink(f, 1800, .85)).split(',')[1]});
     }
-    msg('Leyendo el ticket con IA… (puede tardar unos segundos)');
+    const t0 = Date.now();
+    const tick = setInterval(() => msg(`Leyendo el ticket con IA… ${Math.round((Date.now() - t0) / 1000)} s (los tickets largos pueden tardar hasta un minuto)`), 1000);
+    msg('Leyendo el ticket con IA…');
     let data;
-    if (online()) {
+    try { if (online()) {
       const r = await CL.scanTicket(out);
       S.scans = {...S.scans, used: r.used, limit: r.limit, premium: r.premium}; save();
       data = r.ticket;
@@ -574,7 +576,7 @@ async function handleTicketFiles(list) {
       data = await readTicketAI(out.map(o => o.type === 'application/pdf'
         ? {type: 'document', source: {type: 'base64', media_type: o.type, data: o.data}}
         : {type: 'image', source: {type: 'base64', media_type: o.type, data: o.data}}));
-    }
+    } } finally { clearInterval(tick); }
     msg('');
     if (!data?.lines?.length) throw new Error('No he encontrado productos en el ticket.');
     reviewTicket(data);

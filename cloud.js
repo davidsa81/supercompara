@@ -105,10 +105,24 @@ window.SCCloud = (() => {
     const c = await client();
     const {data, error} = await c.functions.invoke('scan-ticket', {body: {files}});
     if (error) {
+      // Traducir el error a algo útil: código HTTP + mensaje del servidor si lo hay.
+      const res = error.context instanceof Response ? error.context : null;
+      const status = res?.status;
       let info = {};
-      try { info = await error.context.json(); } catch (e) {}
-      const err = new Error(info.message || 'No se pudo leer el ticket.');
-      Object.assign(err, info);
+      if (res) { const txt = await res.text().catch(() => ''); try { info = JSON.parse(txt); } catch (e) { info = {message: txt.slice(0, 200)}; } }
+      const known = {
+        401: 'Tu sesión ha caducado: cierra sesión y vuelve a entrar.',
+        404: 'La función "scan-ticket" no existe en Supabase: revisa que esté desplegada con ese nombre exacto.',
+        413: 'Las imágenes pesan demasiado: prueba con menos capturas.',
+        504: 'El servidor tardó demasiado en leer el ticket. Prueba de nuevo o sube menos capturas.',
+        546: 'El servidor tardó demasiado en leer el ticket. Prueba de nuevo o sube menos capturas.'
+      };
+      let text = info.error === 'quota' ? 'Sin escaneos este mes.'
+        : info.error && info.message ? info.message
+        : known[status] || (status ? `El servidor respondió con error ${status}${info.message ? ': ' + info.message : ''}.`
+        : `No se pudo conectar con el servidor (${error.name}: ${error.message}).`);
+      const err = new Error(text);
+      Object.assign(err, info, {status});
       throw err;
     }
     return data;
