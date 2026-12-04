@@ -32,6 +32,7 @@ button:focus-visible{outline:3px solid #f5a623;outline-offset:2px}
 .copybar{display:flex;gap:10px;align-items:center;padding:10px 14px;border-top:1px solid var(--line)}
 .ok{color:var(--mute);font-size:14px}
 @media(max-width:520px){.step{grid-template-columns:36px minmax(0,1fr);gap:10px}.n{font-size:32px}}
+table.t{border-collapse:collapse;width:100%;font-size:.9em;margin:8px 0}table.t th,table.t td{border:1px solid #ddd;padding:6px;text-align:left;vertical-align:top}
 </style></head><body>
 <header><h1>Conectar SuperCompara a Supabase</h1><p>Unos 15 minutos, todo desde el navegador. Sigue los pasos en orden.</p></header>
 <main>
@@ -224,9 +225,15 @@ create policy &quot;cambiar fotos propias&quot; on storage.objects for update to
 </div></section>
 
 <section class="step"><div class="n">4</div><div>
-<h2>Clave de la IA (Anthropic)</h2>
-<ol><li>En <a href="https://console.anthropic.com">console.anthropic.com</a> crea una cuenta, añade saldo (5–10 € para empezar) y crea una <b>API key</b>.</li>
-<li>En <b>Settings → Limits</b> pon un <b>límite de gasto mensual</b>, por ejemplo 10 €.</li></ol>
+<h2>Clave de la IA (la que prefieras)</h2>
+<p>Sirve la de cualquiera de estos proveedores; la función reconoce sola de cuál es por cómo empieza:</p>
+<table class="t"><tr><th>Proveedor</th><th>Dónde se crea</th><th>Empieza por</th><th>Modelo por defecto</th></tr>
+<tr><td><b>OpenAI</b> (ChatGPT)</td><td><a href="https://platform.openai.com/api-keys">platform.openai.com</a></td><td><code>sk-proj-…</code> / <code>sk-…</code></td><td><code>gpt-5-mini</code></td></tr>
+<tr><td><b>Anthropic</b> (Claude)</td><td><a href="https://console.anthropic.com">console.anthropic.com</a></td><td><code>sk-ant-…</code></td><td><code>claude-opus-5-5</code></td></tr>
+<tr><td><b>Google</b> (Gemini)</td><td><a href="https://aistudio.google.com/apikey">aistudio.google.com</a></td><td><code>AIza…</code></td><td><code>gemini-2.5-flash</code></td></tr>
+<tr><td><b>OpenRouter</b> (muchos modelos)</td><td><a href="https://openrouter.ai/keys">openrouter.ai</a></td><td><code>sk-or-…</code></td><td><code>openai/gpt-5-mini</code></td></tr></table>
+<ol><li>Crea la clave en la web del proveedor y comprueba que la cuenta tiene saldo (la clave de la API se paga aparte de la suscripción a ChatGPT Plus).</li>
+<li>Pon un <b>límite de gasto mensual</b> en la web del proveedor, por ejemplo 10 €.</li></ol>
 <p class="note warn">Esta clave <b>no me la pases</b> ni la pongas en la app: va como secreto en Supabase (paso 5).</p>
 </div></section>
 
@@ -235,17 +242,20 @@ create policy &quot;cambiar fotos propias&quot; on storage.objects for update to
 <ol><li>Menú izquierdo → <b>Edge Functions</b> → <b>Deploy a new function</b> → <b>Via Editor</b>.</li>
 <li>Nombre de la función: <code>scan-ticket</code> (exactamente así).</li>
 <li>Borra el código de ejemplo, pulsa <b>Copiar</b> aquí abajo, pégalo y pulsa <b>Deploy function</b>.</li>
-<li><b>Edge Functions → Secrets</b> → <b>Add new secret</b>: nombre <code>ANTHROPIC_API_KEY</code>, valor la clave del paso 4 (empieza por <code>sk-ant-</code>).</li></ol>
-<p class="note warn">Tiene que ser una clave de <b>Anthropic</b> (Claude). Las claves de ChatGPT/OpenAI (<code>sk-proj-…</code>) no sirven.</p>
+<li><b>Edge Functions → Secrets</b> → <b>Add new secret</b>: nombre <code>AI_API_KEY</code>, valor la clave del paso 4.</li></ol>
+<p class="note">Si ya la guardaste con otro nombre (<code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code> o <code>GEMINI_API_KEY</code>) también vale: no hace falta cambiarla. Si actualizas la función, vuelve a pegar el código y pulsa <b>Deploy</b>; los secretos se conservan.</p>
 <details><summary><span>index.ts (código de la función)</span></summary><pre id="c-fn">// SuperCompara · función &quot;scan-ticket&quot; (Supabase Edge Function)
-// Lee un ticket (fotos o PDF) con Claude y devuelve sus líneas en JSON.
-// La clave de Anthropic vive aquí, como secreto del servidor: nunca llega al móvil.
+// Lee un ticket (fotos o PDF) con IA y devuelve sus líneas en JSON.
+// Sirve cualquier proveedor: OpenAI (ChatGPT), Anthropic (Claude), Google (Gemini) o un servicio compatible con OpenAI
+// (OpenRouter, Mistral, DeepSeek, Groq…). La clave vive aquí, como secreto del servidor: nunca llega al móvil.
 //
 // Secretos (Supabase → Edge Functions → Secrets):
-//   ANTHROPIC_API_KEY        obligatorio
-//   ANTHROPIC_MODEL          opcional, por defecto claude-opus-5-5
-//   ANTHROPIC_EFFORT         opcional: low | medium | high (por defecto low: transcribir un ticket no necesita
-//                            razonar mucho y así responde antes)
+//   AI_API_KEY               la clave del proveedor (vale también con el nombre OPENAI_API_KEY, ANTHROPIC_API_KEY o GEMINI_API_KEY)
+//   AI_PROVIDER              opcional: openai | anthropic | gemini. Si no se pone, se deduce de la clave:
+//                              sk-ant-… → Anthropic · AIza… → Gemini · sk-or-… → OpenRouter · cualquier otra → OpenAI
+//   AI_MODEL                 opcional. Por defecto: gpt-5-mini (OpenAI), claude-opus-5-5 (Anthropic), gemini-2.5-flash (Gemini)
+//   AI_BASE_URL              opcional, solo para servicios compatibles con OpenAI (p. ej. https://api.mistral.ai/v1)
+//   ANTHROPIC_EFFORT         opcional: low | medium | high (por defecto low)
 //   FREE_SCANS_PER_MONTH     opcional, por defecto 3
 //   PREMIUM_SCANS_PER_MONTH  opcional, por defecto 100 (uso razonable, para controlar el coste)
 
@@ -300,6 +310,14 @@ Extrae cada línea de producto:
 
 const MAX_BYTES = 15_000_000;
 const IMG_TYPES = [&quot;image/jpeg&quot;, &quot;image/png&quot;, &quot;image/webp&quot;];
+const env = (k: string) =&gt; (Deno.env.get(k) ?? &quot;&quot;).trim();
+
+type File64 = { type: string; data: string };
+type Result = { ticket: unknown; model: string; inTok: number; outTok: number };
+// Error con un mensaje ya pensado para la persona que usa la app.
+class AIError extends Error {
+  constructor(message: string, public status = 502, public code = &quot;ai&quot;) { super(message); }
+}
 
 Deno.serve(async (req) =&gt; {
   if (req.method === &quot;OPTIONS&quot;) return new Response(&quot;ok&quot;, { headers: CORS });
@@ -307,19 +325,29 @@ Deno.serve(async (req) =&gt; {
   try {
     return await handle(req);
   } catch (e) {
+    if (e instanceof AIError) return json({ error: e.code, message: e.message }, e.status);
     // Cualquier fallo inesperado vuelve con un mensaje claro (y queda en los logs de la función).
     console.error(&quot;scan-ticket&quot;, e);
     return json({ error: &quot;internal&quot;, message: `Error interno de la función: ${e instanceof Error ? e.message : String(e)}` }, 500);
   }
 });
 
-async function handle(req: Request): Promise&lt;Response&gt; {
-  const key = Deno.env.get(&quot;ANTHROPIC_API_KEY&quot;) ?? &quot;&quot;;
-  if (!key) return json({ error: &quot;config&quot;, message: &quot;Falta el secreto ANTHROPIC_API_KEY en Supabase (Edge Functions → Secrets).&quot; }, 500);
-  if (!key.startsWith(&quot;sk-ant-&quot;)) {
-    return json({ error: &quot;config&quot;, message: &quot;El secreto ANTHROPIC_API_KEY no es una clave de Anthropic (deben empezar por sk-ant-). Las claves de ChatGPT/OpenAI no sirven.&quot; }, 500);
-  }
+// ¿Qué proveedor y qué modelo? Se deduce de la clave salvo que AI_PROVIDER diga otra cosa.
+function provider() {
+  const key = env(&quot;AI_API_KEY&quot;) || env(&quot;OPENAI_API_KEY&quot;) || env(&quot;GEMINI_API_KEY&quot;) || env(&quot;ANTHROPIC_API_KEY&quot;);
+  if (!key) throw new AIError(&quot;Falta la clave de la IA: añade el secreto AI_API_KEY en Supabase (Edge Functions → Secrets).&quot;, 500, &quot;config&quot;);
+  let kind = env(&quot;AI_PROVIDER&quot;).toLowerCase();
+  if (!kind) kind = key.startsWith(&quot;sk-ant-&quot;) ? &quot;anthropic&quot; : key.startsWith(&quot;AIza&quot;) ? &quot;gemini&quot; : &quot;openai&quot;;
+  if (![&quot;openai&quot;, &quot;anthropic&quot;, &quot;gemini&quot;].includes(kind)) throw new AIError(`AI_PROVIDER &quot;${kind}&quot; no válido: usa openai, anthropic o gemini.`, 500, &quot;config&quot;);
+  let base = env(&quot;AI_BASE_URL&quot;) || env(&quot;OPENAI_BASE_URL&quot;);
+  if (!base &amp;&amp; kind === &quot;openai&quot;) base = key.startsWith(&quot;sk-or-&quot;) ? &quot;https://openrouter.ai/api/v1&quot; : &quot;https://api.openai.com/v1&quot;;
+  const model = env(&quot;AI_MODEL&quot;) || (kind === &quot;anthropic&quot; ? env(&quot;ANTHROPIC_MODEL&quot;) : &quot;&quot;) ||
+    { openai: key.startsWith(&quot;sk-or-&quot;) ? &quot;openai/gpt-5-mini&quot; : &quot;gpt-5-mini&quot;, anthropic: &quot;claude-opus-5-5&quot;, gemini: &quot;gemini-2.5-flash&quot; }[kind]!;
+  return { kind, key, model, base: base.replace(/\/+$/, &quot;&quot;) };
+}
 
+async function handle(req: Request): Promise&lt;Response&gt; {
+  const ai = provider();
   const url = Deno.env.get(&quot;SUPABASE_URL&quot;)!;
   const admin = createClient(url, Deno.env.get(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;)!);
 
@@ -339,65 +367,165 @@ async function handle(req: Request): Promise&lt;Response&gt; {
   const used = count ?? 0;
   if (used &gt;= limit) return json({ error: &quot;quota&quot;, used, limit, premium }, 402);
 
-  // 3. Validar lo que llega: hasta 6 imágenes o 1 PDF, en base64.
-  const body = await req.json().catch(() =&gt; null) as { files?: { type: string; data: string }[] } | null;
+  // 3. Validar lo que llega: hasta 6 imágenes o PDF, en base64.
+  const body = await req.json().catch(() =&gt; null) as { files?: File64[] } | null;
   const files = Array.isArray(body?.files) ? body!.files : [];
   if (!files.length || files.length &gt; 6) return json({ error: &quot;input&quot;, message: &quot;Envía entre 1 y 6 imágenes o un PDF.&quot; }, 400);
   let bytes = 0;
-  const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = [];
   for (const f of files) {
     if (typeof f?.data !== &quot;string&quot;) return json({ error: &quot;input&quot; }, 400);
+    if (f.type !== &quot;application/pdf&quot; &amp;&amp; !IMG_TYPES.includes(f.type)) return json({ error: &quot;input&quot;, message: &quot;Formato no admitido.&quot; }, 400);
     bytes += f.data.length * 0.75;
-    if (f.type === &quot;application/pdf&quot;) content.push({ type: &quot;document&quot;, source: { type: &quot;base64&quot;, media_type: &quot;application/pdf&quot;, data: f.data } });
-    else if (IMG_TYPES.includes(f.type)) content.push({ type: &quot;image&quot;, source: { type: &quot;base64&quot;, media_type: f.type as &quot;image/jpeg&quot;, data: f.data } });
-    else return json({ error: &quot;input&quot;, message: &quot;Formato no admitido.&quot; }, 400);
   }
   if (bytes &gt; MAX_BYTES) return json({ error: &quot;input&quot;, message: &quot;Archivos demasiado grandes.&quot; }, 413);
-  content.push({ type: &quot;text&quot;, text: PROMPT });
 
-  // 4. Leer el ticket con Claude.
-  const model = Deno.env.get(&quot;ANTHROPIC_MODEL&quot;) ?? &quot;claude-opus-5-5&quot;;
-  const client = new Anthropic({ apiKey: key });
-  const effort = Deno.env.get(&quot;ANTHROPIC_EFFORT&quot;) ?? &quot;low&quot;;
+  // 4. Leer el ticket con la IA elegida.
+  const t0 = Date.now();
+  const r = ai.kind === &quot;anthropic&quot; ? await withAnthropic(ai, files)
+    : ai.kind === &quot;gemini&quot; ? await withGemini(ai, files) : await withOpenAI(ai, files);
+  console.log(`ticket leído en ${Math.round((Date.now() - t0) / 1000)} s, ${ai.kind}:${r.model}, tokens ${r.inTok}/${r.outTok}`);
+  const ticket = normalize(r.ticket);
+
+  // 5. Apuntar el uso (cuenta para el límite y permite ver el coste real).
+  await admin.from(&quot;ai_usage&quot;).insert({ user_id: user.id, model: `${ai.kind}:${r.model}`, input_tokens: r.inTok, output_tokens: r.outTok });
+  return json({ ticket, used: used + 1, limit, premium });
+}
+
+type AI = ReturnType&lt;typeof provider&gt;;
+const SCHEMA_TEXT = `\nResponde SOLO con un objeto JSON (sin texto alrededor) que cumpla este esquema JSON:\n${JSON.stringify(SCHEMA)}`;
+
+function parse(text: string) {
+  const s = text.replace(/^\s*```(?:json)?/i, &quot;&quot;).replace(/```\s*$/, &quot;&quot;);
+  try { return JSON.parse(s); } catch { /* sigue */ }
+  const a = s.indexOf(&quot;{&quot;), b = s.lastIndexOf(&quot;}&quot;);
+  try { if (a &gt;= 0 &amp;&amp; b &gt; a) return JSON.parse(s.slice(a, b + 1)); } catch { /* sigue */ }
+  throw new AIError(&quot;La IA devolvió una respuesta que no se pudo interpretar. Prueba de nuevo.&quot;);
+}
+
+// Deja el resultado siempre con la forma que espera la app, aunque el modelo se salga un poco del esquema.
+function normalize(t: any) {
+  const num = (x: unknown) =&gt; { const n = typeof x === &quot;string&quot; ? parseFloat(x.replace(&quot;,&quot;, &quot;.&quot;)) : Number(x); return Number.isFinite(n) ? n : 0; };
+  const str = (x: unknown) =&gt; (x == null ? &quot;&quot; : String(x));
+  const pick = (x: unknown, list: string[], def: string) =&gt; { const v = str(x).toLowerCase(); return list.find((o) =&gt; o.toLowerCase() === v) ?? def; };
+  const lines = Array.isArray(t?.lines) ? t.lines : [];
+  return {
+    store: pick(t?.store, STORES, &quot;otro&quot;), store_name: str(t?.store_name), date: /^\d{4}-\d{2}-\d{2}$/.test(str(t?.date)) ? str(t.date) : &quot;&quot;,
+    total: num(t?.total),
+    lines: lines.filter((l: any) =&gt; l &amp;&amp; (l.raw || l.name)).map((l: any) =&gt; ({
+      raw: str(l.raw || l.name), name: str(l.name || l.raw), brand: str(l.brand), category: pick(l.category, CATS, &quot;Otros&quot;),
+      qty: num(l.qty) || 1, weighed: l.weighed === true || l.weighed === &quot;true&quot;, unit_price: num(l.unit_price), total: num(l.total),
+      amount: num(l.amount) || 1, unit: pick(l.unit, UNITS, &quot;ud&quot;),
+    })),
+  };
+}
+
+// Traduce los errores HTTP de cualquier proveedor a mensajes útiles.
+function httpError(ai: AI, status: number, detail: string): AIError {
+  const d = detail.toLowerCase();
+  const who = { openai: &quot;OpenAI&quot;, anthropic: &quot;Anthropic&quot;, gemini: &quot;Google Gemini&quot; }[ai.kind];
+  console.error(ai.kind, status, detail.slice(0, 500));
+  if (status === 401 || (status === 400 &amp;&amp; /api key not valid|invalid api key|api_key_invalid/.test(d)))
+    return new AIError(`La clave de ${who} no es válida. Revisa el secreto AI_API_KEY.`, 500, &quot;config&quot;);
+  if (/insufficient_quota|credit balance|billing|exceeded your current quota|payment/.test(d))
+    return new AIError(`La cuenta de ${who} no tiene saldo o superó su límite de gasto.`, 500, &quot;config&quot;);
+  if (status === 404 || /model_not_found|does not exist|not found for api version|unknown model|invalid model/.test(d))
+    return new AIError(`El modelo &quot;${ai.model}&quot; no está disponible en tu cuenta de ${who}. Pon otro en el secreto AI_MODEL.`, 500, &quot;config&quot;);
+  if (status === 403) return new AIError(`La clave de ${who} no tiene permiso para usar &quot;${ai.model}&quot;.`, 500, &quot;config&quot;);
+  if (status === 429) return new AIError(&quot;Servicio de IA saturado, prueba en un minuto.&quot;, 503, &quot;busy&quot;);
+  if (status === 400 || status === 422) return new AIError(`La IA rechazó la petición: ${detail.slice(0, 300)}`);
+  return new AIError(`Error del servicio de IA (${status}).`);
+}
+
+async function post(ai: AI, url: string, headers: Record&lt;string, string&gt;, body: unknown) {
+  let res: Response;
+  try {
+    res = await fetch(url, { method: &quot;POST&quot;, headers: { &quot;Content-Type&quot;: &quot;application/json&quot;, ...headers }, body: JSON.stringify(body) });
+  } catch (e) {
+    throw new AIError(`No se pudo conectar con el servicio de IA (${e instanceof Error ? e.message : e}).`);
+  }
+  const text = await res.text();
+  if (!res.ok) throw Object.assign(httpError(ai, res.status, text), { raw: text, httpStatus: res.status });
+  try { return JSON.parse(text); } catch { throw new AIError(&quot;Respuesta no válida del servicio de IA.&quot;); }
+}
+
+// ---- OpenAI y compatibles (OpenRouter, Mistral, DeepSeek, Groq, Together…) ----
+async function withOpenAI(ai: AI, files: File64[]): Promise&lt;Result&gt; {
+  const content: unknown[] = files.map((f) =&gt; f.type === &quot;application/pdf&quot;
+    ? { type: &quot;file&quot;, file: { filename: &quot;ticket.pdf&quot;, file_data: `data:application/pdf;base64,${f.data}` } }
+    : { type: &quot;image_url&quot;, image_url: { url: `data:${f.type};base64,${f.data}`, detail: &quot;high&quot; } });
+  const reasoning = /^(openai\/)?(gpt-5|o\d)/.test(ai.model);
+  const req = (format: unknown, extra = &quot;&quot;) =&gt; ({
+    model: ai.model,
+    messages: [{ role: &quot;user&quot;, content: [...content, { type: &quot;text&quot;, text: PROMPT + extra }] }],
+    response_format: format,
+    max_completion_tokens: 32000,
+    ...(reasoning ? { reasoning_effort: &quot;low&quot; } : {}),
+  });
+  const url = `${ai.base}/chat/completions`, h = { Authorization: `Bearer ${ai.key}` };
+  let r;
+  try {
+    r = await post(ai, url, h, req({ type: &quot;json_schema&quot;, json_schema: { name: &quot;ticket&quot;, strict: true, schema: SCHEMA } }));
+  } catch (e) {
+    // Algunos modelos o servicios compatibles no admiten esquema estricto: se reintenta pidiendo JSON simple.
+    const raw = String((e as { raw?: string }).raw ?? &quot;&quot;);
+    if ((e as { httpStatus?: number }).httpStatus !== 400 || !/response_format|json_schema|schema|reasoning_effort/i.test(raw)) throw e;
+    const plain = req({ type: &quot;json_object&quot; }, SCHEMA_TEXT) as Record&lt;string, unknown&gt;;
+    delete plain.reasoning_effort;
+    r = await post(ai, url, h, plain);
+  }
+  const ch = r.choices?.[0];
+  if (ch?.message?.refusal) throw new AIError(&quot;La IA no ha querido procesar este ticket.&quot;, 422);
+  if (ch?.finish_reason === &quot;length&quot;) throw new AIError(&quot;Ticket demasiado largo.&quot;, 422);
+  return { ticket: parse(ch?.message?.content ?? &quot;&quot;), model: r.model ?? ai.model, inTok: r.usage?.prompt_tokens ?? 0, outTok: r.usage?.completion_tokens ?? 0 };
+}
+
+// ---- Google Gemini ----
+async function withGemini(ai: AI, files: File64[]): Promise&lt;Result&gt; {
+  const parts = [...files.map((f) =&gt; ({ inline_data: { mime_type: f.type, data: f.data } })), { text: PROMPT + SCHEMA_TEXT }];
+  const model = ai.model.replace(/^models\//, &quot;&quot;);
+  const r = await post(ai, `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    { &quot;x-goog-api-key&quot;: ai.key },
+    { contents: [{ role: &quot;user&quot;, parts }], generationConfig: { responseMimeType: &quot;application/json&quot;, maxOutputTokens: 32000 } });
+  const c = r.candidates?.[0];
+  if (!c) throw new AIError(&quot;La IA no ha querido procesar este ticket.&quot;, 422);
+  if (c.finishReason === &quot;MAX_TOKENS&quot;) throw new AIError(&quot;Ticket demasiado largo.&quot;, 422);
+  const text = (c.content?.parts ?? []).map((p: { text?: string }) =&gt; p.text ?? &quot;&quot;).join(&quot;&quot;);
+  return { ticket: parse(text), model, inTok: r.usageMetadata?.promptTokenCount ?? 0, outTok: r.usageMetadata?.candidatesTokenCount ?? 0 };
+}
+
+// ---- Anthropic (Claude) ----
+async function withAnthropic(ai: AI, files: File64[]): Promise&lt;Result&gt; {
+  const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = files.map((f) =&gt; f.type === &quot;application/pdf&quot;
+    ? { type: &quot;document&quot;, source: { type: &quot;base64&quot;, media_type: &quot;application/pdf&quot;, data: f.data } }
+    : { type: &quot;image&quot;, source: { type: &quot;base64&quot;, media_type: f.type as &quot;image/jpeg&quot;, data: f.data } });
+  content.push({ type: &quot;text&quot;, text: PROMPT });
+  const client = new Anthropic({ apiKey: ai.key });
   const params: Record&lt;string, unknown&gt; = {
-    model, max_tokens: 32000,
-    output_config: { effort, format: { type: &quot;json_schema&quot;, schema: SCHEMA } },
+    model: ai.model, max_tokens: 32000,
+    output_config: { effort: env(&quot;ANTHROPIC_EFFORT&quot;) || &quot;low&quot;, format: { type: &quot;json_schema&quot;, schema: SCHEMA } },
     messages: [{ role: &quot;user&quot;, content }],
   };
   // Si el modelo rechaza la petición, la API la reintenta con otro (Haiku no lo admite).
-  if (!model.includes(&quot;haiku&quot;)) { params.betas = [&quot;server-side-fallback-2026-07-01&quot;]; params.fallbacks = &quot;default&quot;; }
-
+  if (!ai.model.includes(&quot;haiku&quot;)) { params.betas = [&quot;server-side-fallback-2026-07-01&quot;]; params.fallbacks = &quot;default&quot;; }
   let r;
-  const t0 = Date.now();
   try {
-    // En streaming la conexión con Anthropic no se queda parada mientras escribe un ticket largo.
+    // En streaming la conexión no se queda parada mientras escribe un ticket largo.
     r = await client.beta.messages.stream(params as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming).finalMessage();
   } catch (e) {
-    if (e instanceof Anthropic.AuthenticationError) return json({ error: &quot;config&quot;, message: &quot;La clave ANTHROPIC_API_KEY no es válida.&quot; }, 500);
-    if (e instanceof Anthropic.PermissionDeniedError) return json({ error: &quot;config&quot;, message: &quot;La clave de Anthropic no tiene permiso o no hay saldo.&quot; }, 500);
-    if (e instanceof Anthropic.RateLimitError) return json({ error: &quot;busy&quot;, message: &quot;Servicio de IA saturado, prueba en un minuto.&quot; }, 503);
-    if (e instanceof Anthropic.BadRequestError) { console.error(&quot;anthropic 400&quot;, e.message); return json({ error: &quot;ai&quot;, message: `La IA rechazó la petición: ${e.message}` }, 502); }
-    if (e instanceof Anthropic.APIError) { console.error(&quot;anthropic&quot;, e.status, e.message); return json({ error: &quot;ai&quot;, message: `Error del servicio de IA (${e.status ?? &quot;sin conexión&quot;}).` }, 502); }
+    if (e instanceof Anthropic.APIError &amp;&amp; e.status) throw httpError(ai, e.status, e.message);
+    if (e instanceof Anthropic.APIError) throw new AIError(&quot;No se pudo conectar con el servicio de IA.&quot;);
     throw e;
   }
-  console.log(`ticket leído en ${Math.round((Date.now() - t0) / 1000)} s, modelo ${r.model}, tokens ${r.usage.input_tokens}/${r.usage.output_tokens}`);
-  if (r.stop_reason === &quot;refusal&quot;) return json({ error: &quot;ai&quot;, message: &quot;No se ha podido procesar este ticket.&quot; }, 422);
-  if (r.stop_reason === &quot;max_tokens&quot;) return json({ error: &quot;ai&quot;, message: &quot;Ticket demasiado largo.&quot; }, 422);
+  if (r.stop_reason === &quot;refusal&quot;) throw new AIError(&quot;No se ha podido procesar este ticket.&quot;, 422);
+  if (r.stop_reason === &quot;max_tokens&quot;) throw new AIError(&quot;Ticket demasiado largo.&quot;, 422);
   const text = r.content.find((b) =&gt; b.type === &quot;text&quot;);
-  let ticket;
-  try { ticket = JSON.parse(text &amp;&amp; &quot;text&quot; in text ? text.text : &quot;&quot;); }
-  catch { return json({ error: &quot;ai&quot;, message: &quot;Respuesta no válida.&quot; }, 502); }
-
-  // 5. Apuntar el uso (cuenta para el límite y permite ver el coste real).
-  await admin.from(&quot;ai_usage&quot;).insert({
-    user_id: user.id, model: r.model,
-    input_tokens: r.usage.input_tokens ?? 0, output_tokens: r.usage.output_tokens ?? 0,
-  });
-  return json({ ticket, used: used + 1, limit, premium });
-}
-</pre>
+  return { ticket: parse(text &amp;&amp; &quot;text&quot; in text ? text.text : &quot;&quot;), model: r.model, inTok: r.usage.input_tokens ?? 0, outTok: r.usage.output_tokens ?? 0 };
+}</pre>
 <div class="copybar"><button data-copy="c-fn">Copiar código</button><span class="ok" aria-live="polite"></span></div></details>
-<p class="note">Secretos opcionales: <code>ANTHROPIC_MODEL</code> (por defecto <code>claude-opus-5-5</code>), <code>ANTHROPIC_EFFORT</code> (por defecto <code>low</code>), <code>FREE_SCANS_PER_MONTH</code> (por defecto 3) y <code>PREMIUM_SCANS_PER_MONTH</code> (por defecto 100).</p>
+<p class="note">Secretos opcionales:</p>
+<ul><li><code>AI_MODEL</code>: otro modelo del mismo proveedor (p. ej. <code>gpt-4.1-mini</code>, <code>gpt-5</code>, <code>claude-sonnet-5-5</code>, <code>gemini-2.5-pro</code>). Úsalo si sale el aviso de que el modelo no está disponible en tu cuenta.</li>
+<li><code>AI_PROVIDER</code> (<code>openai</code>, <code>anthropic</code> o <code>gemini</code>) y <code>AI_BASE_URL</code>: para servicios compatibles con OpenAI como Mistral (<code>https://api.mistral.ai/v1</code>), DeepSeek o Groq.</li>
+<li><code>ANTHROPIC_EFFORT</code> (solo Claude, por defecto <code>low</code>), <code>FREE_SCANS_PER_MONTH</code> (por defecto 3) y <code>PREMIUM_SCANS_PER_MONTH</code> (por defecto 100).</li></ul>
 </div></section>
 
 <section class="step"><div class="n">6</div><div>
@@ -417,7 +545,7 @@ async function handle(req: Request): Promise&lt;Response&gt; {
        sum(input_tokens) as entrada, sum(output_tokens) as salida
 from ai_usage group by 1, 2 order by 1 desc;</pre>
 <div class="copybar"><button data-copy="c-use">Copiar consulta</button><span class="ok" aria-live="polite"></span></div></details>
-<p class="note">Precio por millón de tokens (entrada / salida): Opus 5.5 4 $ / 20 $ · Sonnet 5.5 2 $ / 10 $ · Haiku 5.5 0,10 $ / 0,50 $.</p>
+<p class="note">La columna <code>model</code> dice qué proveedor y modelo se usó (p. ej. <code>openai:gpt-5-mini</code>). Multiplica los tokens por el precio por millón que publica ese proveedor. Referencia Claude (entrada / salida): Opus 5.5 4 $ / 20 $ · Sonnet 5.5 2 $ / 10 $ · Haiku 5.5 0,10 $ / 0,50 $.</p>
 </div></section>
 </main>
 <script>{

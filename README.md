@@ -2,14 +2,14 @@
 
 App web instalable (PWA) para comparar precios entre supermercados españoles, optimizar la lista de la compra y analizar tickets.
 
-## Qué hace (versión 0.3)
+## Qué hace (versión 0.4)
 - **Catálogo visual**: cuadrícula con fotos (Open Food Facts o foto propia) e ilustración por categoría si no hay foto.
 - **Código de barras**: cámara, foto o a mano; rellena nombre, marca, tamaño y foto desde Open Food Facts.
 - **Precios por supermercado** con historial y **precio por unidad** (€/kg, €/L, €/ud).
 - **Productos genéricos**: "Leche entera 1 L" agrupa Hacendado, Consum, Milbona… para comparar marcas blancas.
 - **Lista optimizada por persona**: mejor tienda única, mejor combinación de 2 tiendas, mínimo absoluto y ahorro frente a tu súper habitual.
 - **Tickets**:
-  - Fotos (varias capturas, aunque se solapen) o PDF del ticket leídos con IA (Claude, de Anthropic) en el servidor.
+  - Fotos (varias capturas, aunque se solapen) o PDF del ticket leídos con IA en el servidor, con la clave del proveedor que prefieras: OpenAI (ChatGPT), Anthropic (Claude), Google (Gemini), OpenRouter o cualquier servicio compatible con OpenAI.
   - Gratis: pegar el texto del ticket (Google Lens / Texto en vivo / ticket digital).
   - Pantalla de revisión; lo que relacionas se recuerda para el siguiente ticket de esa tienda.
   - Comparación "¿y en otros súper?" y gasto por mes.
@@ -32,7 +32,7 @@ En un par de minutos estará en `https://davidsa81.github.io/supercompara/`. En 
 
 ## Servidor (Supabase)
 Guía paso a paso en [`supabase/LEEME.md`](supabase/LEEME.md): tablas y reglas de seguridad (`supabase/schema.sql`), función de lectura de tickets (`supabase/functions/scan-ticket`) y los dos datos que van en `config.js`.
-Sin `config.js` configurado, la app funciona en modo local (y la lectura con IA usa una clave propia puesta en Ajustes).
+Sin `config.js` configurado, la app funciona en modo local (y la lectura con IA usa una clave propia de OpenAI, Anthropic, Gemini u OpenRouter puesta en Ajustes).
 
 ## Hoja de ruta
 - Fase 3b: precios automáticos de Mercadona, Consum, Carrefour y Dia para el código postal configurado (tarea programada en Supabase).

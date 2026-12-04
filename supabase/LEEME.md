@@ -20,9 +20,18 @@ Unos 15 minutos, todo desde el navegador. Nada de esto requiere instalar program
 
 > El email que envía Supabase de serie solo permite unos pocos correos por hora. Para la familia sobra; para publicarla habrá que conectar un servicio de correo (SMTP), lo vemos en su momento.
 
-## 4. Clave de la IA (Anthropic)
-1. En https://console.anthropic.com crea una cuenta, añade saldo (5–10 € para empezar) y crea una **API key**.
-2. En **Settings → Limits** pon un **límite de gasto mensual** (por ejemplo 10 €). Así nunca te llevarás un susto.
+## 4. Clave de la IA (la que prefieras)
+Sirve la de cualquiera de estos; la función reconoce de cuál es por cómo empieza:
+
+| Proveedor | Dónde se crea | Empieza por | Modelo por defecto |
+|---|---|---|---|
+| OpenAI (ChatGPT) | https://platform.openai.com/api-keys | `sk-proj-…` / `sk-…` | `gpt-5-mini` |
+| Anthropic (Claude) | https://console.anthropic.com | `sk-ant-…` | `claude-opus-5-5` |
+| Google (Gemini) | https://aistudio.google.com/apikey | `AIza…` | `gemini-2.5-flash` |
+| OpenRouter | https://openrouter.ai/keys | `sk-or-…` | `openai/gpt-5-mini` |
+
+1. Crea la clave y comprueba que la cuenta tiene saldo (la API se paga aparte de ChatGPT Plus).
+2. Pon un **límite de gasto mensual** en la web del proveedor (por ejemplo 10 €).
 3. Esta clave **no me la pases a mí ni la pongas en la app**: va como secreto en Supabase (paso siguiente).
 
 ## 5. Función que lee los tickets
@@ -30,8 +39,11 @@ Unos 15 minutos, todo desde el navegador. Nada de esto requiere instalar program
 2. Nombre de la función: `scan-ticket` (exactamente así).
 3. Borra el código de ejemplo, pega todo el contenido de [`functions/scan-ticket/index.ts`](functions/scan-ticket/index.ts) y pulsa **Deploy function**.
 4. **Edge Functions → Secrets** → **Add new secret**:
-   - `ANTHROPIC_API_KEY` = la clave del paso 4.
-   - Opcionales: `ANTHROPIC_MODEL` (por defecto `claude-opus-5-5`), `FREE_SCANS_PER_MONTH` (por defecto 3) y `PREMIUM_SCANS_PER_MONTH` (por defecto 100).
+   - `AI_API_KEY` = la clave del paso 4. (Si ya la guardaste como `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` o `GEMINI_API_KEY`, también vale.)
+   - Opcionales:
+     - `AI_MODEL`: otro modelo del mismo proveedor (p. ej. `gpt-4.1-mini`, `gpt-5`, `claude-sonnet-5-5`, `gemini-2.5-pro`). Úsalo si sale el aviso de que el modelo no está disponible en tu cuenta.
+     - `AI_PROVIDER` (`openai`, `anthropic` o `gemini`) y `AI_BASE_URL`: para servicios compatibles con OpenAI como Mistral (`https://api.mistral.ai/v1`), DeepSeek o Groq.
+     - `ANTHROPIC_EFFORT` (solo Claude, por defecto `low`), `FREE_SCANS_PER_MONTH` (por defecto 3) y `PREMIUM_SCANS_PER_MONTH` (por defecto 100).
 
 ## 6. Lo que necesito que me pases
 En **Project Settings → API Keys** (o el botón **Connect** de arriba):
@@ -51,4 +63,4 @@ select date_trunc('month', created_at) as mes, model, count(*) as tickets,
        sum(input_tokens) as entrada, sum(output_tokens) as salida
 from ai_usage group by 1, 2 order by 1 desc;
 ```
-Multiplica por el precio del modelo (por millón de tokens): Opus 5.5 4 $ / 20 $, Sonnet 5.5 2 $ / 10 $, Haiku 5.5 0,10 $ / 0,50 $.
+La columna `model` dice proveedor y modelo (p. ej. `openai:gpt-5-mini`). Multiplica por el precio por millón de tokens que publica ese proveedor (Claude: Opus 5.5 4 $ / 20 $, Sonnet 5.5 2 $ / 10 $, Haiku 5.5 0,10 $ / 0,50 $).

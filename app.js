@@ -73,7 +73,7 @@ function seed() {
 }
 function blank() {
   return {v:2, sample:false, stores: DEFAULT_STORES.map(s => ({...s})), home:'consum', users:[{id:'u1', name:'Yo'}], cur:'u1',
-    products:[], prices:[], lists:{u1:[]}, tickets:[], aliases:{}, cfg:{cp:'30510', key:'', model:'claude-opus-5-5'}};
+    products:[], prices:[], lists:{u1:[]}, tickets:[], aliases:{}, cfg:{cp:'30510', key:'', model:''}};
 }
 function migrate(d) {
   if (d.v === 1) {
@@ -378,10 +378,77 @@ const TICKET_PROMPT = `Es un ticket de compra de un supermercado español. Si ha
 
 let sdkP = null;
 const loadSDK = () => sdkP ||= import(SDK_URL).then(m => m.default || m.Anthropic);
-async function readTicketAI(blocks) {
+/* Modo sin servidor: la clave puesta en Ajustes. Se deduce el proveedor por cómo empieza:
+   sk-ant-… Anthropic (Claude) · AIza… Google (Gemini) · sk-or-… OpenRouter · cualquier otra OpenAI (ChatGPT). */
+const AI_DEFAULT = {anthropic: 'claude-opus-5-5', openai: 'gpt-5-mini', gemini: 'gemini-2.5-flash', openrouter: 'openai/gpt-5-mini'};
+const AI_NAME = {anthropic: 'Anthropic', openai: 'OpenAI', gemini: 'Google Gemini', openrouter: 'OpenRouter'};
+function aiKind(key) { return /^sk-ant-/.test(key) ? 'anthropic' : /^AIza/.test(key) ? 'gemini' : /^sk-or-/.test(key) ? 'openrouter' : 'openai'; }
+function aiModel(kind) {
+  const m = (S.cfg.model || '').trim();
+  const fits = kind === 'anthropic' ? /^claude/.test(m) : kind === 'gemini' ? /^gemini/.test(m) : kind === 'openrouter' ? m.includes('/') : m && !/^(claude|gemini)/.test(m);
+  return fits ? m : AI_DEFAULT[kind];
+}
+function parseAIJson(text) {
+  const s = String(text || '').replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '');
+  try { return JSON.parse(s); } catch (e) {}
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  try { if (a >= 0 && b > a) return JSON.parse(s.slice(a, b + 1)); } catch (e) {}
+  throw new Error('La IA devolvió una respuesta que no se pudo interpretar. Prueba de nuevo.');
+}
+async function aiPost(kind, url, headers, body) {
+  let res;
+  try { res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body)}); }
+  catch (e) { throw new Error('Sin conexión con el servicio de IA.'); }
+  const txt = await res.text();
+  if (!res.ok) {
+    const d = txt.toLowerCase(), who = AI_NAME[kind];
+    const err = new Error(
+      res.status === 401 || /api key not valid|invalid api key|api_key_invalid/.test(d) ? `La clave de ${who} no es válida. Revísala en Ajustes.`
+      : /insufficient_quota|credit balance|billing|exceeded your current quota|payment/.test(d) ? `La cuenta de ${who} no tiene saldo o superó su límite de gasto.`
+      : res.status === 404 || /model_not_found|does not exist|unknown model|invalid model/.test(d) ? `El modelo "${body.model || ''}" no está disponible en tu cuenta de ${who}. Cambia el modelo en Ajustes.`
+      : res.status === 429 ? 'Demasiadas peticiones seguidas. Espera un minuto.'
+      : `Error del servicio de IA (${res.status}).`);
+    err.status = res.status; err.raw = txt; throw err;
+  }
+  return JSON.parse(txt);
+}
+// files: [{type, data(base64)}]
+async function readTicketAI(files) {
+  const key = S.cfg.key, kind = aiKind(key), model = aiModel(kind);
+  const schemaText = `\nResponde SOLO con un objeto JSON que cumpla este esquema JSON:\n${JSON.stringify(TICKET_SCHEMA)}`;
+  if (kind === 'gemini') {
+    const parts = [...files.map(f => ({inline_data: {mime_type: f.type, data: f.data}})), {text: TICKET_PROMPT + schemaText}];
+    const r = await aiPost(kind, `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {'x-goog-api-key': key}, {contents: [{role: 'user', parts}], generationConfig: {responseMimeType: 'application/json', maxOutputTokens: 32000}});
+    const c = r.candidates?.[0];
+    if (!c) throw new Error('La IA no ha podido procesar esta imagen.');
+    return parseAIJson((c.content?.parts || []).map(p => p.text || '').join(''));
+  }
+  if (kind === 'openai' || kind === 'openrouter') {
+    const content = files.map(f => f.type === 'application/pdf'
+      ? {type: 'file', file: {filename: 'ticket.pdf', file_data: `data:application/pdf;base64,${f.data}`}}
+      : {type: 'image_url', image_url: {url: `data:${f.type};base64,${f.data}`, detail: 'high'}});
+    const reasoning = /^(openai\/)?(gpt-5|o\d)/.test(model);
+    const req = (format, extra = '') => ({model, messages: [{role: 'user', content: [...content, {type: 'text', text: TICKET_PROMPT + extra}]}],
+      response_format: format, max_completion_tokens: 32000, ...(reasoning && !extra ? {reasoning_effort: 'low'} : {})});
+    const url = (kind === 'openrouter' ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1') + '/chat/completions';
+    const h = {Authorization: `Bearer ${key}`};
+    let r;
+    try { r = await aiPost(kind, url, h, req({type: 'json_schema', json_schema: {name: 'ticket', strict: true, schema: TICKET_SCHEMA}})); }
+    catch (e) {
+      if (e.status !== 400 || !/response_format|json_schema|schema|reasoning_effort/i.test(e.raw || '')) throw e;
+      r = await aiPost(kind, url, h, req({type: 'json_object'}, schemaText));
+    }
+    const ch = r.choices?.[0];
+    if (ch?.message?.refusal) throw new Error('La IA no ha podido procesar esta imagen.');
+    if (ch?.finish_reason === 'length') throw new Error('El ticket es demasiado largo; prueba por partes.');
+    return parseAIJson(ch?.message?.content);
+  }
   const Anthropic = await loadSDK();
-  const client = new Anthropic({apiKey: S.cfg.key, dangerouslyAllowBrowser: true});
-  const model = S.cfg.model || 'claude-opus-5-5';
+  const client = new Anthropic({apiKey: key, dangerouslyAllowBrowser: true});
+  const blocks = files.map(o => o.type === 'application/pdf'
+    ? {type: 'document', source: {type: 'base64', media_type: o.type, data: o.data}}
+    : {type: 'image', source: {type: 'base64', media_type: o.type, data: o.data}});
   const req = {
     model, max_tokens: 16000,
     output_config: {effort: 'medium', format: {type: 'json_schema', schema: TICKET_SCHEMA}},
@@ -392,9 +459,10 @@ async function readTicketAI(blocks) {
   let r;
   try { r = await client.beta.messages.create(req); }
   catch (e) {
-    if (e instanceof Anthropic.AuthenticationError) throw new Error('La clave de API no es válida. Revísala en Ajustes.');
+    if (e instanceof Anthropic.AuthenticationError) throw new Error('La clave de Anthropic no es válida. Revísala en Ajustes.');
     if (e instanceof Anthropic.RateLimitError) throw new Error('Demasiadas peticiones seguidas. Espera un minuto.');
     if (e instanceof Anthropic.APIConnectionError) throw new Error('Sin conexión con el servicio de IA.');
+    if (e instanceof Anthropic.NotFoundError) throw new Error(`El modelo "${model}" no está disponible. Cambia el modelo en Ajustes.`);
     if (e instanceof Anthropic.APIError) throw new Error(`Error del servicio de IA (${e.status ?? '?'}).`);
     throw e;
   }
@@ -402,7 +470,7 @@ async function readTicketAI(blocks) {
   if (r.stop_reason === 'max_tokens') throw new Error('El ticket es demasiado largo; prueba por partes.');
   const t = r.content.find(b => b.type === 'text');
   if (!t) throw new Error('Respuesta vacía.');
-  return JSON.parse(t.text);
+  return parseAIJson(t.text);
 }
 
 /* Lector gratuito: texto copiado del ticket (Google Lens / Texto en vivo, o el ticket digital).
@@ -573,9 +641,7 @@ async function handleTicketFiles(list) {
       S.scans = {...S.scans, used: r.used, limit: r.limit, premium: r.premium}; save();
       data = r.ticket;
     } else {
-      data = await readTicketAI(out.map(o => o.type === 'application/pdf'
-        ? {type: 'document', source: {type: 'base64', media_type: o.type, data: o.data}}
-        : {type: 'image', source: {type: 'base64', media_type: o.type, data: o.data}}));
+      data = await readTicketAI(out);
     } } finally { clearInterval(tick); }
     msg('');
     if (!data?.lines?.length) throw new Error('No he encontrado productos en el ticket.');
@@ -617,9 +683,11 @@ function viewAjustes() {
       ${S.users.map(u => `<div class="item"><span class="grow">${esc(u.name)}${u.id === S.cur ? ' <span class="tag">activa</span>' : ''}</span>${S.users.length > 1 ? `<button class="sm" data-act="delUser" data-id="${esc(u.id)}">Borrar</button>` : ''}</div>`).join('')}
       <form id="addUser" class="row" style="margin-top:10px"><input id="newUser" placeholder="Nombre" class="grow" style="width:auto"><button>Añadir</button></form></div>`}
     ${online() || CL.enabled ? '' : `<h3>Lectura de tickets con IA</h3><div class="card">
-      <p class="mute" style="margin-top:0">Usa Claude, de Anthropic. Crea una clave en console.anthropic.com (con unos pocos euros de saldo da para cientos de tickets). La clave se guarda solo en este dispositivo y solo se envía a Anthropic.</p>
-      <label for="apiKey">Clave de API</label><input id="apiKey" type="password" autocomplete="off" placeholder="sk-ant-…" value="${esc(S.cfg.key)}">
-      <label for="model">Modelo</label><select id="model">${[['claude-opus-5-5','Claude Opus 5.5 · el más preciso (recomendado)'],['claude-sonnet-5-5','Claude Sonnet 5.5 · más barato'],['claude-haiku-5-5','Claude Haiku 5.5 · el más barato, menos preciso']].map(([v,t]) => `<option value="${v}"${S.cfg.model===v?' selected':''}>${t}</option>`).join('')}</select></div>`}
+      <p class="mute" style="margin-top:0">Sirve una clave de cualquiera de estos: <b>OpenAI</b> (ChatGPT, en platform.openai.com), <b>Anthropic</b> (Claude, en console.anthropic.com), <b>Google Gemini</b> (aistudio.google.com) u <b>OpenRouter</b>. Se reconoce sola por cómo empieza. Se guarda solo en este dispositivo y solo se envía a ese proveedor.</p>
+      <label for="apiKey">Clave de API</label><input id="apiKey" type="password" autocomplete="off" placeholder="sk-…, sk-ant-…, AIza…" value="${esc(S.cfg.key)}">
+      ${S.cfg.key ? `<p class="mute" style="margin:4px 0 0">Proveedor: <b>${AI_NAME[aiKind(S.cfg.key)]}</b> · modelo que se usará: <b>${esc(aiModel(aiKind(S.cfg.key)))}</b></p>` : ''}
+      <label for="model">Modelo (opcional)</label><input id="model" list="modelList" autocomplete="off" placeholder="Vacío = el recomendado" value="${esc(S.cfg.model || '')}">
+      <datalist id="modelList">${['gpt-5-mini','gpt-5','gpt-4.1-mini','gpt-4o-mini','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5','gemini-2.5-flash','gemini-2.5-pro'].map(m => `<option value="${m}">`).join('')}</datalist></div>`}
     <h3>Supermercados</h3><div class="card">${S.stores.map(s => `<div class="item">${dot(s.id)}<span class="grow">${esc(s.name)}</span>
       <label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" data-act="storeOn" data-sid="${esc(s.id)}" ${s.on?'checked':''} class="chk"> Comparar</label></div>`).join('')}
       <form id="addStore" class="row" style="margin-top:10px"><input id="newStore" placeholder="Añadir otro súper" class="grow" style="width:auto"><button>Añadir</button></form></div>
@@ -627,7 +695,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.3</p>`;
+    <p class="mute">SuperCompara · versión 0.4</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -941,8 +1009,8 @@ document.addEventListener('change', async e => {
   if (t.id === 'home') { S.home = t.value; sync.profile(); save(); toast('Súper habitual guardado'); }
   if (t.id === 'cp') { S.cfg.cp = t.value.replace(/\D/g, '').slice(0, 5); sync.profile(); save(); }
   if (t.id === 'myName') { me().name = t.value.trim() || me().name; sync.profile(); save(); render(); }
-  if (t.id === 'apiKey') { S.cfg.key = t.value.trim(); save(); toast(S.cfg.key ? 'Clave guardada' : 'Clave borrada'); }
-  if (t.id === 'model') { S.cfg.model = t.value; save(); }
+  if (t.id === 'apiKey') { S.cfg.key = t.value.trim(); save(); toast(S.cfg.key ? `Clave de ${AI_NAME[aiKind(S.cfg.key)]} guardada` : 'Clave borrada'); render(); }
+  if (t.id === 'model') { S.cfg.model = t.value.trim(); save(); render(); }
   if (t.id === 'shopStore') { shopStore = t.value; render(); }
   if (t.dataset.act === 'storeOn') { store(t.dataset.sid).on = t.checked; save(); render(); }
   if (t.id === 'scanFile' && t.files[0]) decodeImage(t.files[0]);
