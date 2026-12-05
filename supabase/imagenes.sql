@@ -3,8 +3,8 @@
 -- Pone foto a los productos que no tienen, sacándola del catálogo de Mercadona, Consum y Dia:
 --   1) del producto de la tienda con el que está vinculado,  2) del que tiene el mismo código de barras,
 --   3) del más parecido por nombre y de la misma categoría (para los genéricos que vienen de los tickets: "Banana", "Leche entera"…).
--- Las fotos de Open Food Facts (las suben los usuarios: a veces con la mano, encima de la mesa…) se cambian por la foto
--- de estudio de la tienda cuando el producto está vinculado con ella o tiene el mismo código de barras.
+-- Las fotos de Open Food Facts (las suben los usuarios: a veces con la mano, encima de la mesa…) y las de Consum se cambian
+-- por la de estudio de Mercadona, Dia u otra tienda cuando el producto está vinculado con ella o tiene el mismo código de barras.
 -- Nunca cambia las fotos que haces tú.
 
 create or replace function public.fill_product_images(only_pid text default null) returns int
@@ -12,21 +12,24 @@ language plpgsql security definer set search_path = '' as $$
 declare
   n int := 0; k int; r record; q text; q1 text; im text;
 begin
-  -- 1) Productos vinculados con una tienda (primero Mercadona, que tiene las mejores fotos).
+  -- 1) Productos vinculados con una tienda. Orden de preferencia de las fotos: Mercadona, Dia, otras tiendas, Consum
+  --    (Consum no deja enseñar sus fotos desde otra web) y, en último lugar, Open Food Facts.
   update public.products p set img = s.img
   from (select distinct on (l.pid) l.pid, sp.img
         from public.product_links l join public.store_products sp on sp.sid = l.sid and sp.ext_id = l.ext_id
         where sp.img <> ''
-        order by l.pid, case l.sid when 'mercadona' then 0 when 'consum' then 1 else 2 end) s
-  where p.id = s.pid and (p.img = '' or p.img ~ '^https://(images|static)\.openfoodfacts\.org/') and p.img <> s.img
+        order by l.pid, case l.sid when 'mercadona' then 0 when 'dia' then 1 when 'consum' then 3 else 2 end) s
+  where p.id = s.pid and (p.img = '' or p.img ~ '^https://(images|static)\.openfoodfacts\.org/'
+         or (p.img like 'https://cdn-consum.%' and s.img not like 'https://cdn-consum.%')) and p.img <> s.img
     and (only_pid is null or p.id = only_pid);
   get diagnostics k = row_count; n := n + k;
 
   -- 2) Mismo código de barras.
   update public.products p set img = s.img
   from (select distinct on (ean) ean, img from public.store_products
-        where ean <> '' and img <> '' order by ean, case sid when 'mercadona' then 0 when 'consum' then 1 else 2 end) s
-  where p.ean <> '' and p.ean = s.ean and (p.img = '' or p.img ~ '^https://(images|static)\.openfoodfacts\.org/') and p.img <> s.img
+        where ean ~ '^[0-9]{8,14}$' and img <> '' order by ean, case sid when 'mercadona' then 0 when 'dia' then 1 when 'consum' then 3 else 2 end) s
+  where p.ean <> '' and p.ean = s.ean and (p.img = '' or p.img ~ '^https://(images|static)\.openfoodfacts\.org/'
+         or (p.img like 'https://cdn-consum.%' and s.img not like 'https://cdn-consum.%')) and p.img <> s.img
     and (only_pid is null or p.id = only_pid);
   get diagnostics k = row_count; n := n + k;
 
@@ -50,7 +53,7 @@ begin
         and extensions.word_similarity(q, sp.search) >= 0.4
       order by (sp.search like q1 || '%') desc,
                extensions.word_similarity(q, sp.search) desc,
-               (sp.sid = 'mercadona') desc, length(sp.search)
+               (sp.sid = 'mercadona') desc, (sp.sid = 'consum'), length(sp.search)
       limit 1;
       exit when im is not null;
     end loop;

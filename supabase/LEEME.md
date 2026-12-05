@@ -69,7 +69,7 @@ Opcionales en Secrets: `SYNC_POSTAL_CODE` (por defecto 30510), `SYNC_STORES` (po
 **SQL Editor**: pega [`reduflacion.sql`](reduflacion.sql) y **Run** (después de `precios-automaticos.sql`). Desde la noche siguiente, la sincronización apunta los productos de las tiendas que pasan a traer menos cantidad sin bajar el precio en proporción.
 
 ## 10. Fotos automáticas de los productos
-**SQL Editor**: pega [`imagenes.sql`](imagenes.sql) y **Run** (después de `precios-automaticos.sql`). Pone foto a los productos que no tienen (tienda vinculada, mismo código de barras o el más parecido del catálogo por nombre) y lo repite cada noche. Las fotos de Open Food Facts se cambian por la de estudio de la tienda cuando la hay; las tuyas no se tocan.
+**SQL Editor**: pega [`imagenes.sql`](imagenes.sql) y **Run** (después de `precios-automaticos.sql`). Pone foto a los productos que no tienen (tienda vinculada, mismo código de barras o el más parecido del catálogo por nombre) y lo repite cada noche. Prefiere las fotos de Mercadona, luego Dia, otras tiendas y Consum; Open Food Facts solo en último lugar. Las tuyas no se tocan.
 
 ## 11. Fotos de Consum (función `img`)
 **Edge Functions → Deploy a new function**, nombre `img`, pega [`functions/img/index.ts`](functions/img/index.ts) y **Deploy**. En **Details**, desactiva **Verify JWT**. Consum no deja enseñar sus fotos desde otra web: la función las descarga y se las pasa a la app (solo fotos de las tiendas y de Open Food Facts).

@@ -24,7 +24,8 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
-const STORES = ["mercadona", "consum", "carrefour", "lidl", "aldi", "dia", "alcampo", "eroski", "supercor", "otro"];
+const STORES = ["mercadona", "consum", "carrefour", "lidl", "aldi", "dia", "alcampo", "eroski", "supercor",
+  "hipercor", "elcorteingles", "costco", "familycash", "hiperber", "masymas", "ahorramas", "bm", "coviran", "spar", "lupa", "otro"];
 const CATS = ["Frutas y verduras", "Carne y pescado", "Lácteos y huevos", "Panadería", "Despensa", "Bebidas", "Congelados", "Limpieza", "Higiene", "Bebé y mascotas", "Otros"];
 const UNITS = ["ud", "kg", "g", "l", "ml"];
 

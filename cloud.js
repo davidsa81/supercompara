@@ -142,7 +142,27 @@ window.SCCloud = (() => {
     const c = await client(), since = new Date(Date.now() - 4 * 864e5).toISOString();
     const rows = await all(() => c.from('store_products').select('sid,ext_id,name,brand,ean,price,ref_price,ref_unit,amount,unit,img,url,offer,cat,search')
       .neq('offer', '').gte('seen_at', since).order('sid').order('ext_id'));
-    return rows.map(r => ({...r, price: +r.price, amount: +r.amount, ref_price: r.ref_price == null ? null : +r.ref_price}));
+    return betterImgs(rows.map(r => ({...r, price: +r.price, amount: +r.amount, ref_price: r.ref_price == null ? null : +r.ref_price})));
+  }
+  // Foto preferida para un código de barras: Mercadona, Dia, otras tiendas y Consum la última (no deja enseñar sus fotos
+  // desde otra web). Devuelve {ean: url}.
+  const IMG_RANK = {mercadona: 0, dia: 1, consum: 3};
+  async function imgsByEan(eans) {
+    eans = [...new Set(eans.filter(e => /^\d{8,14}$/.test(e || '')))];
+    const out = {}, best = {}, c = eans.length ? await client() : null;
+    for (let i = 0; i < eans.length; i += 150) {
+      const {data, error} = await c.from('store_products').select('sid,ean,img').in('ean', eans.slice(i, i + 150)).neq('img', '');
+      if (error) throw error;
+      for (const r of data) { const k = IMG_RANK[r.sid] ?? 2; if (best[r.ean] == null || k < best[r.ean]) { best[r.ean] = k; out[r.ean] = r.img; } }
+    }
+    return out;
+  }
+  // Cambia la foto de Consum por la de otra tienda con el mismo código de barras, si la hay.
+  async function betterImgs(rows) {
+    const need = rows.filter(r => r.sid === 'consum' && r.ean);
+    if (!need.length) return rows;
+    try { const m = await imgsByEan(need.map(r => r.ean)); need.forEach(r => { if (m[r.ean]) r.img = m[r.ean]; }); } catch (e) {}
+    return rows;
   }
   async function searchStores(q, sid) {
     const words = searchWords(q);
@@ -156,7 +176,7 @@ window.SCCloud = (() => {
     if (error) throw error;
     // Primero los que empiezan por lo buscado; dentro de cada grupo, del más barato por kg/L/ud al más caro.
     const first = words[0];
-    return data.map(r => ({...r, price: +r.price, amount: +r.amount, ref_price: r.ref_price == null ? null : +r.ref_price}))
+    return (await betterImgs(data.map(r => ({...r, price: +r.price, amount: +r.amount, ref_price: r.ref_price == null ? null : +r.ref_price}))))
       .sort((a, b) => (sNorm(a.name).startsWith(first) ? 0 : 1) - (sNorm(b.name).startsWith(first) ? 0 : 1));
   }
 
@@ -199,6 +219,6 @@ window.SCCloud = (() => {
     return data;
   }
 
-  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs, setImage, imgSrc,
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs, setImage, imgSrc, imgsByEan,
     get user() { return user; }};
 })();

@@ -24,7 +24,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
 - **"Estoy en el súper"**: escanear y apuntar precios rápido.
 - Funciona sin conexión; exportar e importar copia de seguridad (JSON).
 
-Supermercados por defecto: Mercadona, Consum, Carrefour, Lidl, Aldi, Dia, Alcampo, Eroski y Supercor.
+Supermercados por defecto: Mercadona, Consum, Carrefour, Lidl, Aldi, Dia, Alcampo, Eroski y Supercor. También están, desactivados hasta que los actives en Ajustes: Hipercor, El Corte Inglés, Costco, Family Cash, Hiperber, Masymas, Ahorramas, BM, Covirán, Spar y Lupa.
 
 ## Probarla en local
 ```

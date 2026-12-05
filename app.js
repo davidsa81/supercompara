@@ -18,7 +18,10 @@ const DEFAULT_STORES = [
   ['mercadona','Mercadona','#0a8a3a'],['consum','Consum','#f08a00'],['carrefour','Carrefour','#1f5fc9'],
   ['lidl','Lidl','#0b4ea2'],['aldi','Aldi','#1b2a5c'],['dia','Dia','#e0161e'],['alcampo','Alcampo','#c4161c'],
   ['eroski','Eroski','#9c1d2a'],['supercor','Supercor','#3a7d44']
-].map(([id,name,color]) => ({id, name, color, on: true}));
+].map(([id,name,color]) => ({id, name, color, on: true})).concat([
+  ['hipercor','Hipercor','#1d6b3a'],['elcorteingles','El Corte Inglés','#00843d'],['costco','Costco','#005daa'],['familycash','Family Cash','#e2001a'],['hiperber','Hiperber','#ef7d00'],['masymas','Masymas','#e30613'],
+  ['ahorramas','Ahorramas','#00953b'],['bm','BM','#d50032'],['coviran','Covirán','#e4002b'],['spar','Spar','#007a3d'],['lupa','Lupa','#0067b1']
+].map(([id,name,color]) => ({id, name, color, on: false})));   // estas, desactivadas: se activan en Ajustes → Supermercados
 const UNITS = ['ud','kg','g','l','ml'];
 /* Categorías con su ilustración (se usa cuando el producto no tiene foto). */
 const CATS = {
@@ -82,6 +85,8 @@ function migrate(d) {
     delete d.list;
     d.stores = d.stores.filter(s => s.id !== 'masymas' || d.prices.some(p => p.sid === 'masymas'));
   }
+  // Supermercados añadidos en versiones nuevas (Hipercor, Costco…): se añaden desactivados.
+  DEFAULT_STORES.forEach(s => d.stores.some(x => x.id === s.id || String(x.name).toLowerCase() === s.name.toLowerCase()) || d.stores.push({...s, on: false}));
   return d;
 }
 function load() {
@@ -207,9 +212,13 @@ window.imgFail = async el => {
   const ean = el.dataset.ean, bad = el.dataset.src ?? el.getAttribute('src');
   if (el.dataset.tried || !validEan(ean)) return ph();
   el.dataset.tried = 1;
-  const url = await (imgOff[ean] ??= offLookup(ean).then(d => d?.img || ''));
+  // Primero la foto de otra tienda con el mismo código de barras (Mercadona, Dia…); si no hay, la de Open Food Facts.
+  const url = await (imgOff[ean] ??= (async () => {
+    try { const m = online() && CL.imgsByEan ? await CL.imgsByEan([ean]) : {}; if (m[ean] && m[ean] !== bad) return m[ean]; } catch (e) {}
+    return (await offLookup(ean))?.img || '';
+  })());
   if (!url || url === bad) return ph();
-  el.src = url;
+  el.src = CL.imgSrc ? CL.imgSrc(url) : url;
   const p = el.dataset.pid && prod(el.dataset.pid);
   if (p && p.img === bad && canEdit(p)) { p.img = url; sync.prod(p); save(); }
   if (el.closest('#fPrev') && $('#fImg')?.value === bad) $('#fImg').value = url;
@@ -624,8 +633,8 @@ async function readTicketAI(files) {
    y el de "nombre / 1,234 kg x 2,59 €/kg 3,20" de otras cadenas. */
 function parseTicketText(txt) {
   const T = txt.replace(/\r/g, '');
-  const low = T.toLowerCase();
-  const sid = DEFAULT_STORES.find(s => low.includes(s.id) || low.includes(s.name.toLowerCase()))?.id || 'otro';
+  const nlow = ' ' + norm(T).replace(/[^a-z0-9ñ]+/g, ' ') + ' ';   // palabra entera: "spar" no debe salir de "espárragos"
+  const sid = DEFAULT_STORES.find(s => [s.id, norm(s.name)].some(k => nlow.includes(' ' + k + ' ')))?.id || 'otro';
   let date = '';
   for (const dm of T.matchAll(/(\d{1,2})[\/.-](\d{1,2})[\/.-](20\d{2}|\d{2})\b/g)) {
     if (+dm[2] >= 1 && +dm[2] <= 12 && +dm[1] >= 1 && +dm[1] <= 31) { date = `${dm[3].length === 2 ? '20' + dm[3] : dm[3]}-${dm[2].padStart(2,'0')}-${dm[1].padStart(2,'0')}`; break; }
@@ -869,7 +878,10 @@ function ticketDetail(id) {
    parecido del catálogo (imagenes.sql). Lo que quede, y sin cuenta: Open Food Facts por código de barras o por nombre. */
 let imgRun = false;
 async function offImage(p) {
-  if (validEan(p.ean)) { const d = await offLookup(p.ean); if (d?.img) return d.img; }
+  if (validEan(p.ean)) {
+    try { const m = online() && CL.imgsByEan ? await CL.imgsByEan([p.ean]) : {}; if (m[p.ean]) return m[p.ean]; } catch (e) {}
+    const d = await offLookup(p.ean); if (d?.img) return d.img;
+  }
   const q = p.name.replace(/\s·\s.*$/, '').trim();
   if (q.length < 3 || p.cat === 'Frutas y verduras' || p.cat === 'Carne y pescado') return '';   // frescos: OFF trae envasados, no sirve
   try {
@@ -1478,7 +1490,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.6</p>`;
+    <p class="mute">SuperCompara · versión 0.8.8</p>`;
 }
 
 /* ---------- Cuenta ---------- */
