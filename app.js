@@ -300,10 +300,10 @@ function viewLista() {
   const o = optimize();
   let h = sampleBanner() + `<h2>${who('Mi lista de la compra', 'Lista')}</h2>
   <form id="addList" class="row card" autocomplete="off">
-    <input id="addListName" list="prodNames" placeholder="Añadir producto…" class="grow" style="width:auto">
+    <input id="addListName" type="search" placeholder="Añadir producto: lechuga, leche, pan…" class="grow" style="width:auto" aria-controls="addListRes">
     <input id="addListQty" type="number" min="1" value="1" style="width:72px" aria-label="Cantidad">
-    <button class="pri">Añadir</button><datalist id="prodNames">${S.products.map(p => `<option value="${esc(p.name)}">`).join('')}</datalist>
-  </form>`;
+    <button class="pri">Añadir</button>
+  </form><div id="addListRes" aria-live="polite"></div>`;
   if (!o.items.length) return h + `<div class="empty">Tu lista está vacía. Añade productos aquí o desde <b>Productos</b>.</div>`;
   h += `<div class="card">${o.items.map(it => {
     const p = prod(it.pid), b = bestFor(it.pid);
@@ -463,7 +463,7 @@ async function runStoreSearch() {
       : '<p class="empty">Sin resultados. Prueba con menos palabras. (Si acabas de activar los precios automáticos, el catálogo se rellena la primera noche.)</p>';
   } catch (e) { if (my === storeSeq) box.innerHTML = `<p class="mute">No se pudo buscar: ${esc(e.message || e)}</p>`; }
 }
-function linkStore(pid, r) {
+function linkStore(pid, r, quiet) {
   S.links = (S.links || []).filter(l => !(l.pid === pid && l.sid === r.sid));
   const l = {pid, sid: r.sid, ext_id: r.ext_id, label: r.name};
   S.links.push(l);
@@ -476,19 +476,24 @@ function linkStore(pid, r) {
   }
   const p = prod(pid);
   if (p && !p.img && r.img) { p.img = r.img; sync.prod(p); }
+  if (quiet) return save();
   save(); render(); toast(`Vinculado con ${store(r.sid).name}`);
   prodDetail(pid);
+}
+// Producto nuevo a partir de un producto de una tienda.
+function storeRowProduct(r) {
+  const mode = priceMode(r), k = mode === 'unit' ? packUnits(r) : 1;
+  // Fruta y fresco: 1 kg; lata/botellín de un pack: el tamaño de una; resto: el envase tal cual.
+  const size = mode === 'kg' && r.ref_unit !== 'ud' ? {amount: 1, unit: r.ref_unit} : {amount: Math.round(r.amount / k * 1000) / 1000, unit: r.unit};
+  return {id: uid(), name: r.name.replace(/\s·\s.*$/, '').replace(/\s+pack\s*\d+\s*x.*$/i, ''), brand: r.brand || '', cat: CAT_NAMES.includes(r.cat) ? r.cat : 'Otros',
+    ...size, ean: validEan(r.ean) && k === 1 ? r.ean : '', img: r.img || ''};
 }
 function pickStore(r) {
   if (storeCtx?.pid) return linkStore(storeCtx.pid, r);
   // Nuevo producto desde la tienda (si ya existe uno con ese código de barras, se vincula a ese).
   const ex = validEan(r.ean) && findByEan(r.ean);
   if (ex) return linkStore(ex.id, r);
-  const mode = priceMode(r), k = mode === 'unit' ? packUnits(r) : 1;
-  // Fruta y fresco: 1 kg; lata/botellín de un pack: el tamaño de una; resto: el envase tal cual.
-  const size = mode === 'kg' && r.ref_unit !== 'ud' ? {amount: 1, unit: r.ref_unit} : {amount: Math.round(r.amount / k * 1000) / 1000, unit: r.unit};
-  openDlg(prodForm({id: '', name: r.name.replace(/\s·\s.*$/, '').replace(/\s+pack\s*\d+\s*x.*$/i, ''), brand: r.brand || '', cat: CAT_NAMES.includes(r.cat) ? r.cat : 'Otros',
-    ...size, ean: validEan(r.ean) && k === 1 ? r.ean : '', img: r.img || ''}));
+  openDlg(prodForm({...storeRowProduct(r), id: ''}));
   $('#offMsg').textContent = `Datos de ${store(r.sid).name}. Mejor un nombre genérico ("Leche entera") para comparar entre marcas: luego podrás vincularlo también con las otras tiendas.`;
   afterSave = pid => linkStore(pid, r);
   // La tienda no trae foto: se busca por el código de barras en Open Food Facts.
@@ -1499,7 +1504,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.9</p>`;
+    <p class="mute">SuperCompara · versión 0.9.0</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1689,6 +1694,54 @@ function userDlg() {
 }
 
 /* ---------- Eventos ---------- */
+/* ---------- Añadir a la lista: tus productos, el catálogo de las tiendas o un producto nuevo ---------- */
+let addRes = [], addSeq = 0, addTimer = null, addBusy = false;
+const addQ = () => ($('#addListName')?.value || '').trim();
+function addListPanel() {
+  const el = $('#addListRes'); if (!el) return;
+  const q = addQ(); if (!q) { el.innerHTML = ''; return; }
+  const words = norm(q).split(' ').filter(Boolean);
+  const mine = S.products.filter(p => { const t = norm(p.name + ' ' + p.brand); return words.every(w => t.includes(w)); }).slice(0, 5);
+  const shown = addRes.filter(r => store(r.sid).on !== false).slice(0, 6);
+  el.innerHTML = `<div class="card addres">
+    ${mine.length ? `<div class="mute sm-h">Tus productos</div>${mine.map(p => `<button class="ghost item tleft" style="width:100%" data-act="addListPid" data-pid="${esc(p.id)}">${pimg(p)}<span class="grow"><span class="name">${esc(p.name)}</span><br><span class="mute">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))}</span></span><span class="plus" aria-hidden="true">+</span></button>`).join('')}` : ''}
+    ${online() && CL.searchStores ? `<div class="mute sm-h">En las tiendas</div>${shown.length ? shown.map(r => `<button class="ghost item tleft" style="width:100%" data-act="addListStore" data-i="${addRes.indexOf(r)}">${pimg({img: r.img, cat: r.cat, ean: r.ean}, 'thumb')}<span class="grow"><span class="name">${esc(r.name)}</span><br><span class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · <b>${eur(r.price)}</b></span></span><span class="plus" aria-hidden="true">+</span></button>`).join('')
+      : `<p class="mute" style="margin:6px 0">${addBusy || q.length < 3 ? (q.length < 3 ? 'Escribe un poco más…' : 'Buscando…') : 'Nada en Mercadona, Consum ni Dia.'}</p>`}` : ''}
+    <button class="ghost item tleft" style="width:100%" data-act="addListNew"><span class="thumb ph">${catArt(guessListCat(q))}</span><span class="grow">Añadir «<b>${esc(q)}</b>» como producto nuevo<br><span class="mute">Sin precios todavía: luego puedes vincularlo con las tiendas</span></span><span class="plus" aria-hidden="true">+</span></button>
+  </div>`;
+}
+async function addListSearch() {
+  const q = addQ(), seq = ++addSeq;
+  if (q.length < 3 || !online() || !CL.searchStores) return addListPanel();
+  addBusy = true; addListPanel();
+  try { const r = await CL.searchStores(q); if (seq === addSeq) addRes = r; } catch (e) { if (seq === addSeq) addRes = []; }
+  if (seq !== addSeq) return;
+  addBusy = false; addListPanel();
+}
+// Categoría de un producto nuevo: la más repetida entre lo que encuentran las tiendas con ese nombre.
+function guessListCat(q) {
+  const n = {}; addRes.forEach(r => { if (CAT_NAMES.includes(r.cat)) n[r.cat] = (n[r.cat] || 0) + 1; });
+  return Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] || 'Otros';
+}
+function addListDone(pid, qty) {
+  addToList(pid, qty); addRes = []; addSeq++;
+  const n = $('#addListName'); if (n) n.value = '';
+  render(); $('#addListName')?.focus();
+}
+function addListNew(name, qty) {
+  if (!name) return;
+  const p = {id: uid(), name: name.charAt(0).toUpperCase() + name.slice(1), brand: '', cat: guessListCat(name), amount: 1, unit: 'ud', ean: '', img: ''};
+  S.products.push(p); sync.prod(p); imgFor([p.id]);
+  addListDone(p.id, qty);
+}
+// Desde el catálogo de una tienda: si ya tienes ese producto (vinculado o con el mismo código de barras), se usa ese;
+// si no, se crea con su foto, categoría y precio, ya vinculado para que el precio se actualice solo.
+function addFromStore(r, qty) {
+  let pid = (S.links || []).find(l => l.sid === r.sid && l.ext_id === r.ext_id && prod(l.pid))?.pid || (validEan(r.ean) && findByEan(r.ean)?.id);
+  if (!pid) { const p = storeRowProduct(r); S.products.push(p); sync.prod(p); pid = p.id; if (!p.img) imgFor([pid]); }
+  linkStore(pid, r, true);
+  addListDone(pid, qty);
+}
 function addToList(pid, qty = 1) {
   const it = L().find(i => i.pid === pid);
   if (it) it.qty += qty; else L().push({pid, qty, done:false});
@@ -1738,6 +1791,9 @@ document.addEventListener('click', e => {
   if (a === 'goTab') { tab = b.dataset.tab; render(); return scrollTo(0, 0); }
   if (a === 'editProd') { afterSave = null; return openDlg(prodForm(prod(pid))); }
   if (a === 'noPhoto') { $('#fImg').value = ''; $('#fPrev').innerHTML = `<span class="pic big ph">${catArt($('#fCat').value)}</span>`; return; }
+  if (a === 'addListPid') return addListDone(pid, Math.max(1, +$('#addListQty')?.value || 1));
+  if (a === 'addListStore') { const r = addRes[+b.dataset.i]; return r && addFromStore(r, Math.max(1, +$('#addListQty')?.value || 1)); }
+  if (a === 'addListNew') return addListNew($('#addListName').value.trim(), Math.max(1, +$('#addListQty')?.value || 1));
   if (a === 'addList') { if (!L().some(i => i.pid === pid)) addToList(pid); if ($('#dlg').open) prodDetail(pid); return render(); }
   if (a === 'delProd') {
     if (!confirmTwice(b, '¿Borrar? Pulsa otra vez')) return;
@@ -1806,9 +1862,8 @@ document.addEventListener('submit', e => {
   if (f.id === 'addList') {
     const name = $('#addListName').value.trim(), qty = Math.max(1, +$('#addListQty').value || 1);
     if (!name) return;
-    let p = S.products.find(x => x.name.toLowerCase() === name.toLowerCase());
-    if (!p) { p = {id: uid(), name, brand:'', cat:'Otros', amount:1, unit:'ud', ean:'', img:''}; S.products.push(p); sync.prod(p); imgFor([p.id]); }
-    addToList(p.id, qty); return render();
+    const p = S.products.find(x => x.name.toLowerCase() === name.toLowerCase());
+    return p ? addListDone(p.id, qty) : addListNew(name, qty);
   }
   if (f.id === 'prodForm') {
     const data = {name: $('#fName').value.trim(), brand: $('#fBrand').value.trim(), cat: $('#fCat').value, amount: +$('#fAmt').value || 1, unit: $('#fUnit').value, ean: $('#fEan').value.replace(/\D/g, ''), img: $('#fImg').value};
@@ -1875,6 +1930,7 @@ document.addEventListener('change', async e => {
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { query = e.target.value; const pos = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(pos, pos); }
   if (e.target.id === 'offQ') { OFF.q = e.target.value; OFF.limit = 48; clearTimeout(offTimer); offTimer = setTimeout(() => { const l = $('#offList'); if (l) l.innerHTML = offList(); }, 200); }
+  if (e.target.id === 'addListName') { clearTimeout(addTimer); addRes = []; addListPanel(); addTimer = setTimeout(addListSearch, 300); }
   if (e.target.id === 'shopQ') $('#shopRes').innerHTML = shopResults(e.target.value);
   if (e.target.id === 'storeQ') { clearTimeout(storeTimer); storeTimer = setTimeout(runStoreSearch, 350); }
 });
