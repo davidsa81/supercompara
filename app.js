@@ -138,6 +138,10 @@ function base(amount, unit) {
 }
 const unitLabel = u => ({kg:'€/kg', l:'€/L', ud:'€/ud'}[u] || '€/' + u);
 function unitPrice(e) { const [q,u] = base(e.amount, e.unit); return {v: e.price / q, u}; }
+// Precio de una tienda por unidad de referencia del producto (1 kg, 1 L, 1 pieza, 1 envase), para comparar tiendas.
+// Si la tienda lo da en otra unidad (la lechuga: Mercadona por pieza, Consum por peso aproximado de una pieza),
+// su precio es el de una pieza/envase.
+function refVal(p, e) { const [pq, pu] = base(p.amount, p.unit), up = unitPrice(e); return up.u === pu ? pq * up.v : e.price; }
 function latest(pid, sid) {
   let best = null;
   for (const e of S.prices) if (e.pid === pid && e.sid === sid && (!best || e.date > best.date || (e.date === best.date && e.id > best.id))) best = e;
@@ -173,6 +177,7 @@ const MODE_TXT = {kg: 'por kg', docena: 'por docena', unit: 'por unidad', envase
 // Precio de una tienda tal como se compara en ese producto: {v, lab}
 function cmpPrice(p, e) {
   const up = unitPrice(e), mode = priceMode(p);
+  if (mode === 'kg' && base(p.amount, p.unit)[1] === 'ud') return {v: refVal(p, e), lab: '€/pieza'};   // fruta por piezas
   if (mode === 'kg') return {v: up.v, lab: unitLabel(up.u)};
   if (mode === 'docena' && up.u === 'ud') return {v: up.v * 12, lab: '€/docena'};
   const [pq, pu] = base(p.amount, p.unit);
@@ -190,8 +195,8 @@ function bestFor(pid) {
   let b = null;
   for (const s of activeStores()) {
     const e = latest(pid, s.id); if (!e) continue;
-    const up = unitPrice(e);
-    if (!b || up.v < b.up.v) b = {s, e, up};
+    const up = unitPrice(e), v = refVal(prod(pid), e);
+    if (!b || v < b.v) b = {s, e, up, v};
   }
   return b;
 }
@@ -304,6 +309,7 @@ function viewLista() {
     <input id="addListQty" type="number" min="1" value="1" style="width:72px" aria-label="Cantidad">
     <button class="pri">Añadir</button>
   </form><div id="addListRes" aria-live="polite"></div>`;
+  autoLinkList();
   if (!o.items.length) return h + `<div class="empty">Tu lista está vacía. Añade productos aquí o desde <b>Productos</b>.</div>`;
   h += `<div class="card">${o.items.map(it => {
     const p = prod(it.pid), b = bestFor(it.pid);
@@ -390,7 +396,7 @@ function prodForm(p) {
 function prodDetail(pid) {
   const p = prod(pid); if (!p) return closeDlg();
   const rows = S.stores.map(s => ({s, e: latest(pid, s.id)})).filter(r => r.e || r.s.on)
-    .map(r => ({...r, up: r.e ? unitPrice(r.e) : null})).sort((a,b) => (a.up ? a.up.v : 1e9) - (b.up ? b.up.v : 1e9));
+    .map(r => ({...r, up: r.e ? unitPrice(r.e) : null, rv: r.e ? refVal(p, r.e) : 1e9})).sort((a,b) => a.rv - b.rv);
   const hist = S.prices.filter(e => e.pid === pid).sort((a,b) => b.date.localeCompare(a.date)).slice(0, 30);
   openDlg(`<div class="hd"><h2>${esc(p.name)}</h2><button class="sm" data-act="editProd" data-pid="${esc(pid)}">Editar</button>${X}</div>
     <div class="row" style="margin-bottom:8px">${pimg(p, 'pic big')}<p class="mute grow" style="margin:0">${esc([p.brand, sizeTxt(p), p.cat, p.ean].filter(Boolean).join(' · '))}</p></div>
@@ -1504,7 +1510,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.0</p>`;
+    <p class="mute">SuperCompara · versión 0.9.1</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1733,6 +1739,7 @@ function addListNew(name, qty) {
   const p = {id: uid(), name: name.charAt(0).toUpperCase() + name.slice(1), brand: '', cat: guessListCat(name), amount: 1, unit: 'ud', ean: '', img: ''};
   S.products.push(p); sync.prod(p); imgFor([p.id]);
   addListDone(p.id, qty);
+  autoLink(p.id);
 }
 // Desde el catálogo de una tienda: si ya tienes ese producto (vinculado o con el mismo código de barras), se usa ese;
 // si no, se crea con su foto, categoría y precio, ya vinculado para que el precio se actualice solo.
@@ -1741,6 +1748,61 @@ function addFromStore(r, qty) {
   if (!pid) { const p = storeRowProduct(r); S.products.push(p); sync.prod(p); pid = p.id; if (!p.img) imgFor([pid]); }
   linkStore(pid, r, true);
   addListDone(pid, qty);
+  autoLink(pid);
+}
+/* ---------- Vincular solo con las otras tiendas online ----------
+   Para que la lista compare precios en todas, se busca el mismo producto en Mercadona, Consum y Dia y se vincula si el
+   nombre coincide de verdad (mismas palabras importantes), es de la misma categoría y el formato es comparable. Ante la
+   duda no se vincula: siempre se puede hacer a mano desde el producto. */
+const MATCH_STOP = new Set('de del la el los las con sin y en al a para pieza piezas aprox aproximado aproximada peso paquete bandeja bolsa malla unidad unidades uds granel kg gr grs gramos ml cl litro litros pack brik botella lata tarro bote'.split(' '));
+const VARIANTS = [/\bzero\b|sin azucar|0 ?% azucar/, /\blight\b|\b0 ?%/, /desnatad/, /semidesnatad/, /sin lactosa/, /sin gluten/, /integral/, /\beco(logic[oa])?\b|\bbio\b/, /sin sal\b/, /descafeinad/, /sin alcohol|\b0 ?0\b/];
+const mWords = x => [...new Set(norm(x).replace(/\b\d+([.,]\d+)?\b/g, ' ').split(' ').filter(w => w.length > 2 && !MATCH_STOP.has(w)).map(w => w.replace(/(es|s)$/, '')))];
+function matchScore(p, r) {
+  if (p.cat !== 'Otros' && CAT_NAMES.includes(r.cat) && r.cat !== p.cat) return 0;
+  const [pq, pu] = base(p.amount, p.unit), [rq, ru] = base(r.amount, r.unit);
+  const piece = pu === 'ud' && ru === 'kg' && rq <= 2 && /^(Frutas y verduras|Carne y pescado)$/.test(p.cat);   // pieza vendida a peso
+  if (pu !== ru && !piece) return 0;
+  if (pu === ru && priceMode(p) !== 'kg' && (rq / pq > 1.6 || rq / pq < 0.6)) return 0;   // envases muy distintos
+  // Variantes que tienen que coincidir: una Zero no es la normal, ni la desnatada la entera.
+  const np = norm(p.name), nr = norm(r.name);
+  if (VARIANTS.some(re => re.test(np) !== re.test(nr))) return 0;
+  // La marca no cuenta como palabra del nombre (Hacendado, Consum… se comparan entre marcas).
+  const brands = new Set([...mWords(p.brand || ''), ...mWords(r.brand || ''), 'hacendado', 'consum', 'dia', 'deliplu', 'bosque', 'verde']);
+  const a = mWords(p.name).filter(w => !brands.has(w)), b = mWords(r.name).filter(w => !brands.has(w));
+  if (!a.length || !b.length) return 0;
+  const inter = a.filter(w => b.includes(w)).length;
+  return inter / new Set([...a, ...b]).size;
+}
+let autoQueue = Promise.resolve();
+function autoLink(pid, quiet) {
+  autoQueue = autoQueue.then(() => autoLinkNow(pid, quiet)).catch(() => {});
+  return autoQueue;
+}
+async function autoLinkNow(pid, quiet) {
+  const p = prod(pid); if (!p || !online() || !CL.searchStores) return 0;
+  const tried = (S.autoTried ||= {}), q = mWords(p.name).slice(0, 3).join(' ');
+  if (!q) return 0;
+  const done = [];
+  for (const sid of ONLINE_STORES) {
+    if (store(sid).on === false || linkOf(pid, sid)) continue;
+    const k = pid + '|' + sid;
+    if (quiet && tried[k] && daysOld(tried[k]) < 7) continue;
+    tried[k] = today();
+    let rows = [];
+    try { rows = await CL.searchStores(q, sid); } catch (e) { continue; }
+    const best = rows.map(r => ({r, sc: matchScore(p, r)})).filter(x => x.sc >= 0.6).sort((a, b) => b.sc - a.sc || (a.r.ref_price ?? 1e9) - (b.r.ref_price ?? 1e9))[0];
+    if (best && !linkOf(pid, sid)) { linkStore(pid, best.r, true); done.push(store(sid).name); }
+  }
+  save();
+  if (done.length) { if (!quiet) toast(`${p.name}: precio también en ${done.join(' y ')}`); if (!$('#dlg').open) render(); }
+  return done.length;
+}
+// Al abrir la lista: lo que no tiene precio en alguna tienda online se intenta vincular (una vez por semana).
+let autoListRun = false;
+function autoLinkList() {
+  if (autoListRun || !online()) return;
+  autoListRun = true;
+  L().forEach(i => autoLink(i.pid, true));
 }
 function addToList(pid, qty = 1) {
   const it = L().find(i => i.pid === pid);
