@@ -115,6 +115,13 @@ window.SCCloud = (() => {
   function searchWords(q) {
     return sNorm(q).split(/[^a-z0-9ñç]+/).filter(w => w.length >= 2 && !STOP.has(w)).map(stem).slice(0, 5);
   }
+  // Todas las ofertas vigentes de las tiendas online (las que la sincronización ha visto en los últimos 4 días).
+  async function storeOffers() {
+    const c = await client(), since = new Date(Date.now() - 4 * 864e5).toISOString();
+    const rows = await all(() => c.from('store_products').select('sid,ext_id,name,brand,ean,price,ref_price,ref_unit,amount,unit,img,url,offer,cat,search')
+      .neq('offer', '').gte('seen_at', since).order('sid').order('ext_id'));
+    return rows.map(r => ({...r, price: +r.price, amount: +r.amount, ref_price: r.ref_price == null ? null : +r.ref_price}));
+  }
   async function searchStores(q, sid) {
     const words = searchWords(q);
     if (!words.length) return [];
@@ -170,6 +177,6 @@ window.SCCloud = (() => {
     return data;
   }
 
-  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords,
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers,
     get user() { return user; }};
 })();

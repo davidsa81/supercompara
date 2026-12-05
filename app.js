@@ -248,7 +248,7 @@ function render() {
   const v = $('#view');
   if (booting) { v.innerHTML = '<p class="empty">Cargando tus datos…</p>'; return; }
   if (needLogin()) { v.innerHTML = viewLogin(); return; }
-  v.innerHTML = {inicio: viewInicio, lista: viewLista, productos: viewProductos, tickets: viewTickets, tienda: viewTienda, ajustes: viewAjustes}[tab]();
+  v.innerHTML = {inicio: viewInicio, ofertas: viewOfertas, lista: viewLista, productos: viewProductos, tickets: viewTickets, tienda: viewTienda, ajustes: viewAjustes}[tab]();
   navBadge();
 }
 const sampleBanner = () => S.sample ? `<div class="banner">Estás viendo <b>datos de ejemplo con precios inventados</b>. Bórralos en <b>Ajustes</b> cuando empieces con los tuyos.</div>` : '';
@@ -316,7 +316,7 @@ function viewProductos() {
   let h = sampleBanner() + `<h2>Productos</h2>
     <div class="row" style="margin-bottom:10px"><input id="q" type="search" placeholder="Buscar por nombre, marca o código" value="${esc(query)}" class="grow" style="width:auto">
     <button data-act="scanFind">Escanear</button><button class="pri" data-act="newProd">Nuevo</button></div>
-    ${online() ? `<button class="wide" data-act="storeFind" style="width:100%;margin-bottom:10px">🔎 Buscar en Mercadona, Consum y Dia</button>` : ''}
+    ${online() ? `<div class="row" style="margin-bottom:10px"><button class="wide grow" data-act="storeFind">🔎 Buscar en Mercadona, Consum y Dia</button><button data-act="goTab" data-tab="ofertas">🏷️ Ofertas</button></div>` : ''}
     <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>`;
   if (!list.length) return h + `<div class="empty">No hay productos${q||catFilter?' con ese filtro':''}. Pulsa <b>Nuevo</b> o escanea un código.</div>`;
   const groups = {}, drops = new Map(priceAlerts().filter(a => a.kind === 'drop').map(a => [a.p.id, a])), scut = ymd(new Date(Date.now() - 90 * 864e5)), shr = new Set(allShrinks().filter(x => x.pid && x.date >= scut).map(x => x.pid));
@@ -933,6 +933,97 @@ function monthChart(mine) {
     <p class="mute legend"><span class="sw bm"></span>Meses anteriores <span class="sw bc"></span>Mes en curso${avgLine ? ` <span class="sw avgk"></span>Media ${eur(avg)}` : ''}</p>
     <details><summary class="mute">Ver los datos</summary><table><thead><tr><th>Mes</th><th class="num">Tickets</th><th class="num">Gasto</th></tr></thead><tbody>${shown.map(m => `<tr><td>${esc(mLabel(m, true))}</td><td class="num">${tot[m].n}</td><td class="num">${eur(tot[m].v)}</td></tr>`).join('')}</tbody></table></details></div>`;
 }
+/* ---------- Ofertas de las tiendas online ----------
+   Las ofertas vigentes de Mercadona, Consum y Dia (las que trae la sincronización nocturna), con el descuento
+   calculado y primero lo que tú compras. */
+let offTimer = null, offCache = null, offLoading = null, offErr = '';
+const OFF = {sid: '', cat: '', mine: false, q: '', sort: 'mine', limit: 48};
+function loadOffers(force) {
+  if (!online() || !CL.storeOffers) return Promise.resolve(null);
+  if (!force && offCache && Date.now() - offCache.at < 3600e3) return Promise.resolve(offCache.rows);
+  return offLoading ||= CL.storeOffers().then(rows => { offErr = ''; offCache = {at: Date.now(), rows: rows.map(r => ({...r, ...offerInfo(r)}))}; return offCache.rows; })
+    .catch(e => { offErr = e.message || String(e); return null; }).finally(() => { offLoading = null; });
+}
+// Descuento de una oferta: "Antes 2,85 €" → precio anterior; "3x2", "2ª unidad al 50 %", "-20 %" → descuento medio comprando la oferta.
+function offerInfo(r) {
+  const o = norm(r.offer || ''), m = (r.offer || '').match(/Antes (\d+[.,]\d{2})/);
+  if (m) { const old = num(m[1]); if (old > r.price) return {old, pct: (old - r.price) / old * 100}; }
+  let x = o.match(/\b(\d)\s*x\s*(\d)\b/);
+  if (x && +x[1] > +x[2]) return {old: null, pct: (1 - x[2] / x[1]) * 100};
+  x = o.match(/(\d{1,2})\s*%/);
+  if (x) { const v = +x[1]; return {old: null, pct: /(2|segunda)\s*(a|ª)?\s*(ud|unidad)/.test(o) ? v / 2 : /(3|tercera)\s*(a|ª)?\s*(ud|unidad)/.test(o) ? v / 3 : v}; }
+  return {old: null, pct: null};
+}
+// ¿Te interesa? 3: es un producto tuyo vinculado · 2: se parece a algo que compras · 1: de una categoría en la que gastas.
+function offerScore(r, ctx) {
+  const pid = ctx.ext.get(r.sid + '|' + r.ext_id);
+  if (pid && ctx.fol.has(pid)) return 3;
+  const w = CL.searchWords(r.name);
+  if (w[0] && ctx.words.has(w[0] + ' ' + (w[1] || '')) ) return 2.5;
+  if (w[0] && ctx.first.has(w[0])) return 2;
+  return ctx.cats.has(r.cat) ? 1 : 0;
+}
+function offerCtx() {
+  const fol = followed(), ext = new Map((S.links || []).map(l => [l.sid + '|' + l.ext_id, l.pid])), first = new Set(), words = new Set(), cats = new Set();
+  for (const pid of fol.keys()) { const p = prod(pid); if (!p) continue; const w = CL.searchWords(p.name); if (w[0]) { first.add(w[0]); words.add(w[0] + ' ' + (w[1] || '')); } cats.add(p.cat); }
+  return {fol, ext, first, words, cats};
+}
+function offerCard(r, i) {
+  const pid = (S.links || []).find(l => l.sid === r.sid && l.ext_id === r.ext_id)?.pid, p = pid && prod(pid), inList = p && L().some(x => x.pid === pid);
+  return `<div class="pcard offc">${r.pct >= 1 ? `<span class="offpct">−${Math.round(r.pct)} %</span>` : ''}
+    <button class="ghost pbody" data-act="${p ? 'openProd' : 'offPick'}" data-pid="${esc(pid || '')}" data-i="${i}">
+      ${r.img ? `<img class="pic" src="${esc(r.img)}" alt="" loading="lazy" onerror="this.outerHTML=this.nextElementSibling.innerHTML"><template>${`<span class="pic ph">${catArt(r.cat)}</span>`}</template>` : `<span class="pic ph">${catArt(r.cat)}</span>`}
+      <span class="name">${esc(r.name)}</span><span class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</span>
+      <span class="tag warn" style="align-self:flex-start;white-space:normal">${esc(r.offer)}</span>
+      <span class="price">${rowPrice(r)}</span></button>
+    ${p ? `<button class="sm addl${inList ? ' in' : ''}" data-act="addList" data-pid="${esc(pid)}">${inList ? 'En lista ✓' : '+ Lista'}</button>`
+      : `<button class="sm addl" data-act="offPick" data-i="${i}">+ Añadir a mis productos</button>`}</div>`;
+}
+let offShown = [];
+function offList() {
+  if (!offCache) return `<p class="empty">${offErr ? 'No se pudieron cargar las ofertas: ' + esc(offErr) : 'Cargando ofertas…'}</p>`;
+  const ctx = offerCtx(), words = CL.searchWords(OFF.q);
+  let rows = offCache.rows.filter(r => activeStores().some(s => s.id === r.sid) && (!OFF.sid || r.sid === OFF.sid) && (!OFF.cat || r.cat === OFF.cat)
+    && words.every(w => r.search.includes(w)));
+  rows.forEach(r => r.score = offerScore(r, ctx));
+  if (OFF.mine) rows = rows.filter(r => r.score >= 2);
+  const pct = r => r.pct ?? -1;
+  rows.sort(OFF.sort === 'pct' ? (a, b) => pct(b) - pct(a) : OFF.sort === 'price' ? (a, b) => a.price - b.price : (a, b) => b.score - a.score || pct(b) - pct(a));
+  offShown = rows;
+  if (!rows.length) return `<p class="empty">No hay ofertas con ese filtro.</p>`;
+  return `<p class="mute">${rows.length} ofertas</p><div class="pgrid">${rows.slice(0, OFF.limit).map(offerCard).join('')}</div>
+    ${rows.length > OFF.limit ? `<button data-act="offMore" style="width:100%;margin-top:12px">Ver más (${rows.length - OFF.limit})</button>` : ''}`;
+}
+function viewOfertas() {
+  let h = `<h2>Ofertas</h2>`;
+  if (!online()) return h + `<div class="empty">Las ofertas vienen de los precios automáticos de Mercadona, Consum y Dia: ${CL.enabled ? 'entra con tu cuenta para verlas.' : 'necesitan la app conectada a Supabase.'}</div>`;
+  if (!offCache && !offLoading) loadOffers().then(() => { if (tab === 'ofertas') render(); });
+  const sids = offCache ? [...new Set(offCache.rows.map(r => r.sid))].filter(s => store(s).on !== false) : [];
+  const cats = offCache ? CAT_NAMES.filter(c => offCache.rows.some(r => r.cat === c)) : [];
+  h += `<p class="mute" style="margin-top:-6px">Las ofertas de hoy en las webs de las tiendas, con lo que te interesa primero. Se actualizan cada noche.</p>
+    <div class="row" style="margin-bottom:10px"><input id="offQ" type="search" placeholder="Buscar en las ofertas" value="${esc(OFF.q)}" class="grow" style="width:auto">
+    <select id="offSort" style="width:auto" aria-label="Ordenar">${[['mine', 'Para ti'], ['pct', 'Más descuento'], ['price', 'Más baratas']].map(([k, v]) => `<option value="${k}"${OFF.sort === k ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
+    <div class="chips"><button class="chip btn${OFF.mine ? ' on' : ''}" data-act="offMine" aria-pressed="${OFF.mine}">⭐ Lo que compro</button>
+      <button class="chip btn${!OFF.sid ? ' on' : ''}" data-act="offSid" data-v="">Todas las tiendas</button>${sids.map(s => `<button class="chip btn${OFF.sid === s ? ' on' : ''}" data-act="offSid" data-v="${esc(s)}">${dot(s)} ${esc(store(s).name)}</button>`).join('')}</div>
+    <div class="chips"><button class="chip btn${!OFF.cat ? ' on' : ''}" data-act="offCat" data-v="">Todo</button>${cats.map(c => `<button class="chip btn${OFF.cat === c ? ' on' : ''}" data-act="offCat" data-v="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>
+    <div id="offList">${offList()}</div>`;
+  return h;
+}
+// Bloque del panel de inicio: las 4 ofertas que más te interesan.
+function offersBlock() {
+  if (!online()) return '';
+  if (!offCache) { if (!offLoading) loadOffers().then(r => { if (r && tab === 'inicio' && !$('#dlg').open) render(); }); return ''; }
+  const ctx = offerCtx(), rows = offCache.rows.filter(r => activeStores().some(s => s.id === r.sid)).map(r => ({r, s: offerScore(r, ctx)})).filter(x => x.s >= 2)
+    .sort((a, b) => b.s - a.s || (b.r.pct ?? -1) - (a.r.pct ?? -1)).map(x => x.r);
+  const nAll = offCache.rows.length;
+  if (!nAll) return '';
+  offShown = rows;
+  return `<section class="dsec full" style="order:0"><h3>🏷️ Ofertas para ti</h3><div class="card">${rows.length
+      ? `<p class="mute" style="margin-top:0">${rows.length} ofertas de cosas que compras o se parecen.</p><div class="pgrid mini">${rows.slice(0, 4).map(offerCard).join('')}</div>`
+      : `<p class="mute" style="margin-top:0">Hoy no hay ofertas de lo que sueles comprar.</p>`}
+    <button data-act="goTab" data-tab="ofertas" style="width:100%;margin-top:10px">Ver las ${nAll} ofertas</button></div></section>`;
+}
+
 /* ---------- Reduflación: menos cantidad por el mismo precio (o casi) ----------
    Dos fuentes: el historial de precios de tus productos (mismo súper, envase más pequeño y el precio no baja en
    proporción) y los cambios de tamaño que apunta el servidor en el catálogo de las tiendas online (reduflacion.sql). */
@@ -1146,7 +1237,7 @@ function setWatch(pid, on, t) {
 function viewInicio() {
   const mine = S.tickets.filter(t => t.uid === S.cur);
   let h = sampleBanner() + `<h2>${who('Mi resumen', 'Resumen')}</h2>` + alertsBlock();
-  if (!mine.length) return h + `<div class="card empty"><p>Aquí verás <b>cuánto gastas</b>, en qué tiendas y en qué productos, y <b>cuánto podrías ahorrar</b>.</p><p>Empieza escaneando un ticket de la compra.</p><button class="pri" data-act="goTab" data-tab="tickets">Escanear un ticket</button></div>`;
+  if (!mine.length) return h + offersBlock() + `<div class="card empty"><p>Aquí verás <b>cuánto gastas</b>, en qué tiendas y en qué productos, y <b>cuánto podrías ahorrar</b>.</p><p>Empieza escaneando un ticket de la compra.</p><button class="pri" data-act="goTab" data-tab="tickets">Escanear un ticket</button></div>`;
   const P = dashPeriod();
   const cur = mine.filter(t => t.date >= P.from && t.date <= P.to), prev = mine.filter(t => t.date >= P.pFrom && t.date <= P.pTo);
   const st = dashStats(cur), pst = dashStats(prev), ch = pct(st.total, pst.total);
@@ -1159,7 +1250,7 @@ function viewInicio() {
   </div>`;
   const mc = monthChart(mine);
   if (!cur.length) return h + (mc ? `<section class="dsec">${mc}</section>` : '') + `<div class="empty">No hay tickets en este periodo. Prueba con un periodo más largo.</div>`;
-  h += `<div class="dash"><section class="dsec" style="order:1">${mc}</section>`;
+  h += `<div class="dash">${offersBlock()}<section class="dsec" style="order:1">${mc}</section>`;
 
   const stores = Object.entries(st.byStore).sort((a, b) => b[1] - a[1]), smax = stores[0][1];
   h += `<section class="dsec" style="order:3"><h3>Dónde gastas</h3><div class="card">${stores.map(([sid, v]) => hbar(`${dot(sid)} ${esc(store(sid).name)}`, v, smax, esc(store(sid).color), eur(v), `${store(sid).name}: ${eur(v)} (${pctTxt(v / st.total * 100).replace('+', '')} del total)`)).join('')}</div></section>`;
@@ -1302,7 +1393,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.7.1</p>`;
+    <p class="mute">SuperCompara · versión 0.8.0</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1529,6 +1620,11 @@ document.addEventListener('click', e => {
   if (a === 'alertCfg') return alertCfgDlg();
   if (a === 'allAlerts') return allAlertsDlg();
   if (a === 'allShrinks') return allShrinksDlg();
+  if (a === 'offPick') { const r = offShown[+b.dataset.i]; if (r) { storeCtx = null; pickStore(r); } return; }
+  if (a === 'offMore') { OFF.limit += 48; $('#offList').innerHTML = offList(); return; }
+  if (a === 'offMine') { OFF.mine = !OFF.mine; OFF.limit = 48; return render(); }
+  if (a === 'offSid') { OFF.sid = b.dataset.v; OFF.limit = 48; return render(); }
+  if (a === 'offCat') { OFF.cat = b.dataset.v; OFF.limit = 48; return render(); }
   if (a === 'notifyOn') return enableNotify();
   if (a === 'notifyOff') { ACFG().notify = false; save(); return alertCfgDlg(); }
   if (a === 'dashRange') { dashRange = b.dataset.r; return render(); }
@@ -1643,6 +1739,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'myName') { me().name = t.value.trim() || me().name; sync.profile(); save(); render(); }
   if (t.id === 'apiKey') { S.cfg.key = t.value.trim(); save(); toast(S.cfg.key ? `Clave de ${AI_NAME[aiKind(S.cfg.key)]} guardada` : 'Clave borrada'); render(); }
   if (t.id === 'model') { S.cfg.model = t.value.trim(); save(); render(); }
+  if (t.id === 'offSort') { OFF.sort = t.value; OFF.limit = 48; $('#offList').innerHTML = offList(); }
   if (t.id === 'acAuto') { ACFG().auto = t.checked; save(); render(); }
   if (t.id === 'acMin') { ACFG().min = +t.value; save(); render(); }
   if (t.id === 'shopStore') { shopStore = t.value; render(); }
@@ -1669,6 +1766,7 @@ document.addEventListener('change', async e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { query = e.target.value; const pos = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(pos, pos); }
+  if (e.target.id === 'offQ') { OFF.q = e.target.value; OFF.limit = 48; clearTimeout(offTimer); offTimer = setTimeout(() => { const l = $('#offList'); if (l) l.innerHTML = offList(); }, 200); }
   if (e.target.id === 'shopQ') $('#shopRes').innerHTML = shopResults(e.target.value);
   if (e.target.id === 'storeQ') { clearTimeout(storeTimer); storeTimer = setTimeout(runStoreSearch, 350); }
 });

@@ -1,5 +1,5 @@
 // Service worker: guarda la app para que funcione sin conexión dentro del súper.
-const CACHE = 'supercompara-v17';
+const CACHE = 'supercompara-v18';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'cloud.js', 'manifest.webmanifest', 'icon.svg'];
 // cache: 'reload' / 'no-cache': nunca usar la copia guardada por el navegador (GitHub Pages la guarda 10 minutos).
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, {cache: 'reload'}))))); self.skipWaiting(); });
