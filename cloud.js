@@ -122,6 +122,10 @@ window.SCCloud = (() => {
     if (error) throw error;
     return +data || 0;
   }
+  async function setImage(pid, url) {
+    const c = await client(); const {data, error} = await c.rpc('set_product_image', {pid, url});
+    if (error) throw error; return !!data;
+  }
   async function productImgs(ids) {
     const c = await client(), out = [];
     for (let i = 0; i < ids.length; i += 150) {
@@ -192,6 +196,6 @@ window.SCCloud = (() => {
     return data;
   }
 
-  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs,
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs, setImage,
     get user() { return user; }};
 })();

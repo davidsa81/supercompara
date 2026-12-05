@@ -61,6 +61,20 @@ revoke all on function public.fill_product_images(text) from public, anon;
 -- La app la llama al crear un producto (solo rellena fotos vacías, así que no hay riesgo).
 grant execute on function public.fill_product_images(text) to authenticated, service_role;
 
+-- Poner una foto a un producto que no tiene, aunque lo haya creado otra persona (la app la busca en Open Food Facts
+-- por el código de barras). Solo si está vacía y solo fotos de Open Food Facts o de las tiendas.
+create or replace function public.set_product_image(pid text, url text) returns boolean
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null or url !~ '^https://(images\.openfoodfacts\.org|static\.openfoodfacts\.org|prod-mercadona\.imgix\.net|cdn-consum\.aktiosdigitalservices\.com|www\.dia\.es)/' then
+    return false;
+  end if;
+  update public.products set img = url where id = pid and img = '';
+  return found;
+end $$;
+revoke all on function public.set_product_image(text, text) from public, anon;
+grant execute on function public.set_product_image(text, text) to authenticated;
+
 -- Cada noche, después de actualizar los precios (3:55 en invierno; 2:55 UTC).
 select cron.schedule('fill-images', '55 2 * * *', 'select public.fill_product_images()');
 

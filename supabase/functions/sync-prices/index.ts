@@ -158,7 +158,7 @@ export function consumRows(page: any): Row[] {
     out.push({
       sid: "consum", ext_id: String(p.code ?? p.id), name, brand, ean: String(p.ean ?? ""),
       price: weighed ? r3(per || price) : price, ref_price: per > 0 ? r3(per / factor) : null, ref_unit: unit, amount, unit,
-      img: String(pd.imageURL ?? ""), url: String(pd.url ?? ""), offer: [...new Set(offers)].join(" · "),
+      img: String(pd.imageURL || (p.media ?? []).find((m: any) => m?.url)?.url || ""), url: String(pd.url ?? ""), offer: [...new Set(offers)].join(" · "),
       cat: guessCat(cats, name), search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
     });
   }

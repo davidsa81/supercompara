@@ -458,6 +458,8 @@ function pickStore(r) {
     ...size, ean: validEan(r.ean) && k === 1 ? r.ean : '', img: r.img || ''}));
   $('#offMsg').textContent = `Datos de ${store(r.sid).name}. Mejor un nombre genérico ("Leche entera") para comparar entre marcas: luego podrás vincularlo también con las otras tiendas.`;
   afterSave = pid => linkStore(pid, r);
+  // La tienda no trae foto: se busca por el código de barras en Open Food Facts.
+  if (!r.img && validEan(r.ean)) offLookup(r.ean).then(d => { if (d?.img && $('#prodForm') && !$('#fImg').value) { $('#fImg').value = d.img; $('#fPrev').innerHTML = `<img class="pic big" src="${esc(d.img)}" alt="">`; } });
 }
 
 function priceForm(pid, sid) {
@@ -869,21 +871,35 @@ async function refreshImgs(ids) {
   if (n) { save(); if (!$('#dlg').open) render(); }
   return n;
 }
+// Pone la foto: si el producto es tuyo, directamente; si es de otra persona, con la función del servidor (solo si está vacía).
+async function applyImg(p, url) {
+  if (!url || p.img) return false;
+  if (canEdit(p)) { p.img = url; sync.prod(p); return true; }
+  if (!online() || !CL.setImage) return false;
+  try { if (await CL.setImage(p.id, url)) { p.img = url; return true; } } catch (e) {}
+  return false;
+}
+// Busca en Open Food Facts las fotos que faltan (primero los productos con código de barras). Lo que no encuentra
+// no se vuelve a buscar hasta pasada una semana.
+async function offFill(list, max) {
+  const tried = (S.imgTried ||= {}), week = Date.now() - 7 * 864e5;
+  const todo = list.filter(p => !p.img && !(tried[p.id] > week)).sort((a, b) => validEan(b.ean) - validEan(a.ean)).slice(0, max);
+  let n = 0;
+  for (let i = 0; i < todo.length; i += 4) await Promise.all(todo.slice(i, i + 4).map(async p => {
+    const url = await offImage(p);
+    if (await applyImg(p, url)) n++; else tried[p.id] = Date.now();
+  }));
+  save();
+  if (n && !$('#dlg').open) render();
+  return n;
+}
 // Una vez por sesión: rellena las fotos que faltan.
 async function autoImages() {
   if (imgRun) return; imgRun = true;
   const missing = () => S.products.filter(p => !p.img);
   if (!missing().length) return;
   if (online() && CL.fillImages) { try { if (await CL.fillImages()) await refreshImgs(missing().map(p => p.id)); } catch (e) {} }
-  let k = 0, n = 0;
-  for (const p of missing()) {
-    if (k >= 20) break;
-    if (!canEdit(p)) continue;
-    k++;
-    const url = await offImage(p);
-    if (url && !p.img) { p.img = url; sync.prod(p); n++; }
-  }
-  if (n) { save(); if (!$('#dlg').open) render(); }
+  await offFill(missing(), 60);
 }
 // Al crear un producto sin foto.
 async function imgFor(pids) {
@@ -891,11 +907,8 @@ async function imgFor(pids) {
   if (!pids.length) return;
   if (online() && CL.fillImages) {
     try { await CL.fillImages(pids.length === 1 ? pids[0] : null); await refreshImgs(pids); } catch (e) {}
-    pids = pids.filter(id => !prod(id)?.img);
   }
-  let n = 0;
-  for (const id of pids.slice(0, 20)) { const p = prod(id); if (!p || p.img || !canEdit(p)) continue; const url = await offImage(p); if (url && !p.img) { p.img = url; sync.prod(p); n++; } }
-  if (n) { save(); if (!$('#dlg').open) render(); }
+  await offFill(pids.map(prod).filter(Boolean), 30);
 }
 
 /* ---------- Vista: Inicio (panel de gasto del usuario) ---------- */
@@ -1444,7 +1457,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.1</p>`;
+    <p class="mute">SuperCompara · versión 0.8.2</p>`;
 }
 
 /* ---------- Cuenta ---------- */
