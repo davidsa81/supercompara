@@ -824,7 +824,7 @@ function saveDraft() {
     t.total += +l.total || 0;
   }
   t.total = Math.round(t.total * 100) / 100;
-  S.tickets.push(t); sync.ticket(t); draft = null; save();
+  S.tickets.push(t); sync.ticket(t); draft = null; save(); imgFor(t.lines.map(l => l.pid));
   toast(`Ticket guardado: ${t.lines.length} precios de ${store(t.sid).name}`);
   tab = 'tickets'; render(); ticketDetail(t.id);
 }
@@ -845,6 +845,57 @@ function ticketDetail(id) {
       <span class="tag${r.diff > .005 ? '' : ' warn'}">${r.diff > .005 ? 'Ahorrarías ' + eur(r.diff) : r.diff < -.005 ? eur(-r.diff) + ' más caro' : 'Igual'}</span></div>`).join('')}</div>`
     : `<div class="empty">Aún no hay precios de otras tiendas para estos productos.</div>`}
     <div class="row" style="margin-top:12px"><button class="grow" data-act="ticketToList" data-id="${esc(t.id)}">Copiar a mi lista</button><button data-act="delTicket" data-id="${esc(t.id)}">Borrar</button></div>`);
+}
+
+/* ---------- Fotos automáticas ----------
+   Con cuenta: el servidor pone la foto de la tienda vinculada, la del mismo código de barras o la del producto más
+   parecido del catálogo (imagenes.sql). Lo que quede, y sin cuenta: Open Food Facts por código de barras o por nombre. */
+let imgRun = false;
+async function offImage(p) {
+  if (validEan(p.ean)) { const d = await offLookup(p.ean); if (d?.img) return d.img; }
+  const q = p.name.replace(/\s·\s.*$/, '').trim();
+  if (q.length < 3 || p.cat === 'Frutas y verduras' || p.cat === 'Carne y pescado') return '';   // frescos: OFF trae envasados, no sirve
+  try {
+    const r = await fetch(`https://es.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=3&fields=product_name,image_front_small_url`);
+    const j = await r.json(), w = norm(q).split(' ')[0];
+    return (j.products || []).find(x => x.image_front_small_url && norm(x.product_name || '').includes(w))?.image_front_small_url || '';
+  } catch (e) { return ''; }
+}
+const canEdit = p => !online() || !p.created_by || p.created_by === CL.user.id;
+async function refreshImgs(ids) {
+  if (!ids.length) return 0;
+  const rows = await CL.productImgs(ids); let n = 0;
+  rows.forEach(r => { const p = prod(r.id); if (p && !p.img && r.img) { p.img = r.img; n++; } });
+  if (n) { save(); if (!$('#dlg').open) render(); }
+  return n;
+}
+// Una vez por sesión: rellena las fotos que faltan.
+async function autoImages() {
+  if (imgRun) return; imgRun = true;
+  const missing = () => S.products.filter(p => !p.img);
+  if (!missing().length) return;
+  if (online() && CL.fillImages) { try { if (await CL.fillImages()) await refreshImgs(missing().map(p => p.id)); } catch (e) {} }
+  let k = 0, n = 0;
+  for (const p of missing()) {
+    if (k >= 20) break;
+    if (!canEdit(p)) continue;
+    k++;
+    const url = await offImage(p);
+    if (url && !p.img) { p.img = url; sync.prod(p); n++; }
+  }
+  if (n) { save(); if (!$('#dlg').open) render(); }
+}
+// Al crear un producto sin foto.
+async function imgFor(pids) {
+  pids = pids.filter(id => prod(id) && !prod(id).img);
+  if (!pids.length) return;
+  if (online() && CL.fillImages) {
+    try { await CL.fillImages(pids.length === 1 ? pids[0] : null); await refreshImgs(pids); } catch (e) {}
+    pids = pids.filter(id => !prod(id)?.img);
+  }
+  let n = 0;
+  for (const id of pids.slice(0, 20)) { const p = prod(id); if (!p || p.img || !canEdit(p)) continue; const url = await offImage(p); if (url && !p.img) { p.img = url; sync.prod(p); n++; } }
+  if (n) { save(); if (!$('#dlg').open) render(); }
 }
 
 /* ---------- Vista: Inicio (panel de gasto del usuario) ---------- */
@@ -1393,7 +1444,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.0</p>`;
+    <p class="mute">SuperCompara · versión 0.8.1</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1433,7 +1484,7 @@ function applyPull(d) {
   lastPull = Date.now(); save();
 }
 async function pullNow(quiet) {
-  try { applyPull(await CL.pull()); if (repairWeighed()) render(); repairFresh(); notifyAlerts(); }
+  try { applyPull(await CL.pull()); if (repairWeighed()) render(); repairFresh(); notifyAlerts(); autoImages(); }
   catch (e) { if (!quiet) toast('Sin conexión: muestro los datos guardados en el móvil.'); }
 }
 async function afterLogin() {
@@ -1468,7 +1519,7 @@ function accountDlg() {
     ${CL.pending() ? `<p class="mute">${CL.pending()} cambios pendientes de enviar (se envían al recuperar la conexión).</p>` : ''}`);
 }
 async function boot() {
-  if (!CL.enabled) { repairWeighed(); notifyAlerts(); return render(); }
+  if (!CL.enabled) { repairWeighed(); notifyAlerts(); setTimeout(autoImages, 1500); return render(); }
   CL.onAuth((ev, u) => {
     if (ev === 'PASSWORD_RECOVERY') openDlg(`<div class="hd"><h2>Nueva contraseña</h2>${X}</div><form id="newPass"><input id="np" type="password" minlength="6" autocomplete="new-password" required><button class="pri" style="width:100%;margin-top:10px">Guardar</button></form>`);
     if (ev === 'SIGNED_IN' && u && S.syncedUid !== u.id && !booting) afterLogin();
@@ -1700,7 +1751,7 @@ document.addEventListener('submit', e => {
     const name = $('#addListName').value.trim(), qty = Math.max(1, +$('#addListQty').value || 1);
     if (!name) return;
     let p = S.products.find(x => x.name.toLowerCase() === name.toLowerCase());
-    if (!p) { p = {id: uid(), name, brand:'', cat:'Otros', amount:1, unit:'ud', ean:'', img:''}; S.products.push(p); sync.prod(p); }
+    if (!p) { p = {id: uid(), name, brand:'', cat:'Otros', amount:1, unit:'ud', ean:'', img:''}; S.products.push(p); sync.prod(p); imgFor([p.id]); }
     addToList(p.id, qty); return render();
   }
   if (f.id === 'prodForm') {
@@ -1709,6 +1760,7 @@ document.addEventListener('submit', e => {
     let pid = f.dataset.pid;
     if (pid) Object.assign(prod(pid), data); else { pid = uid(); S.products.push({id: pid, ...data}); }
     syncPhoto(prod(pid)); save(); render(); toast('Producto guardado');
+    if (!f.dataset.pid && !data.img) imgFor([pid]);
     const cb = afterSave; afterSave = null;
     return cb ? cb(pid) : prodDetail(pid);
   }

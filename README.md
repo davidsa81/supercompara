@@ -8,6 +8,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
 - **Precios por supermercado** con historial y **precio por unidad** (€/kg, €/L, €/ud).
 - **Productos genéricos**: "Leche entera 1 L" agrupa Hacendado, Consum, Milbona… para comparar marcas blancas.
 - **Avisos de bajada de precio**: de lo que tienes en la lista, de lo que compras y de lo que marcas con la campanita (con precio objetivo opcional); también ofertas nuevas y mínimos de 3 meses. Se ven en Inicio y pueden llegar como notificación al abrir la app.
+- **Fotos automáticas**: cada producto toma su foto del catálogo de las tiendas (vinculado, código de barras o el más parecido por nombre) o de Open Food Facts, sin tener que añadirla a mano.
 - **Ofertas**: todas las ofertas del día de Mercadona, Consum y Dia con el descuento calculado, filtros por tienda y categoría, y primero las de lo que compras (también en Inicio, «Ofertas para ti»).
 - **Reduflación**: detecta cuándo un producto trae menos cantidad por el mismo precio (en tu historial y en el catálogo de Mercadona, Consum y Dia) y calcula la subida escondida por kg, litro o unidad.
 - **Panel de inicio por persona**: gasto del periodo frente al anterior, gasto por mes, por tienda y por categoría, cuánto te habría costado en otra tienda, productos en los que más gastas y precios que suben o bajan.

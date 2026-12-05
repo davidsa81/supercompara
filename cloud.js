@@ -115,6 +115,21 @@ window.SCCloud = (() => {
   function searchWords(q) {
     return sNorm(q).split(/[^a-z0-9ñç]+/).filter(w => w.length >= 2 && !STOP.has(w)).map(stem).slice(0, 5);
   }
+  // Fotos automáticas (imagenes.sql): el servidor rellena las que faltan y luego se leen.
+  async function fillImages(pid) {
+    const c = await client(); await flush();
+    const {data, error} = await c.rpc('fill_product_images', {only_pid: pid || null});
+    if (error) throw error;
+    return +data || 0;
+  }
+  async function productImgs(ids) {
+    const c = await client(), out = [];
+    for (let i = 0; i < ids.length; i += 150) {
+      const {data, error} = await c.from('products').select('id,img').in('id', ids.slice(i, i + 150)).neq('img', '');
+      if (error) throw error; out.push(...data);
+    }
+    return out;
+  }
   // Todas las ofertas vigentes de las tiendas online (las que la sincronización ha visto en los últimos 4 días).
   async function storeOffers() {
     const c = await client(), since = new Date(Date.now() - 4 * 864e5).toISOString();
@@ -177,6 +192,6 @@ window.SCCloud = (() => {
     return data;
   }
 
-  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers,
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs,
     get user() { return user; }};
 })();

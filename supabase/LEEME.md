@@ -68,6 +68,9 @@ Opcionales en Secrets: `SYNC_POSTAL_CODE` (por defecto 30510), `SYNC_STORES` (po
 ## 9. Reduflación
 **SQL Editor**: pega [`reduflacion.sql`](reduflacion.sql) y **Run** (después de `precios-automaticos.sql`). Desde la noche siguiente, la sincronización apunta los productos de las tiendas que pasan a traer menos cantidad sin bajar el precio en proporción.
 
+## 10. Fotos automáticas de los productos
+**SQL Editor**: pega [`imagenes.sql`](imagenes.sql) y **Run** (después de `precios-automaticos.sql`). Pone foto a los productos que no tienen (tienda vinculada, mismo código de barras o el más parecido del catálogo por nombre) y lo repite cada noche. Nunca cambia una foto existente.
+
 ## Hacer Premium a alguien (hasta que montemos los pagos)
 **Table Editor → profiles** → en la fila de la persona cambia `plan` a `premium`. Opcional: `premium_until` con la fecha de fin.
 
