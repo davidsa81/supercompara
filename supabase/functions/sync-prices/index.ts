@@ -54,19 +54,22 @@ const MC_TOP: Record<string, string> = {
 };
 const CAT_RULES: [RegExp, string][] = [
   [/\bbebe|pañal|toallita|mascota|perro|gato|infantil|potito/, "Bebé y mascotas"],
-  [/higiene|cuidado|facial|corporal|cabello|maquillaje|perfum|colonia|parafarmacia|fitoterapia|afeitado|bucal|dental|dient|cepillo|desodorante|champ|\bgel\b|compresa|tampon|pañuelo|crema|jabon de manos/, "Higiene"],
-  [/limpieza|hogar|detergente|suavizante|lejia|friegasuelos|papel higienico|papel de cocina|servilleta|droguer|lavavajillas|insecticida|bolsas de basura|estropajo/, "Limpieza"],
+  [/higiene|cuidado|facial|corporal|cabello|maquillaje|perfum|colonia|parafarmacia|fitoterapia|afeitado|bucal|dental|dient|cepillo|desodorante|champ|\bgel\b|compresa|tampon|pañuelo|crema|jabon de manos|dentifric|\blaca\b|labial|maquinilla|cuchilla|contorno|tinte|coloracion|antiarrugas|serum|mascarilla|esmalte|algodon|bastoncillo/, "Higiene"],
+  [/limpieza|hogar|detergente|suavizante|lejia|friegasuelos|papel higienico|papel de cocina|servilleta|droguer|lavavajillas|insecticida|bolsas de basura|estropajo|antical|limpion|ambientador|quitamanchas/, "Limpieza"],
   [/congelad|helad/, "Congelados"],
+  [/pan de hamburguesa|pan hot dog|pan de burger|tortillas? de trigo|\bwrap/, "Panadería"],
   [/zumo|nectar|smoothie/, "Bebidas"],
   [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de/, "Despensa"],
   [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|banana|manzana|naranja|limon|uva\b|pera\b|melon|sandia|berenjena|calabac|calabaza|pimiento|pepino|\bajos?\b|puerro|brocoli|coliflor|\bcol\b|repollo|judia verde|esparrago|alcachofa|champi|espinaca|acelga|apio|rabano|nabo|boniato|fresa|kiwi|mango|pina\b|aguacate|melocoton|nectarina|ciruela|cereza|mandarina|pomelo|granada|caqui|higo|chirimoya|frambuesa|arandano/, "Frutas y verduras"],
-  [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza/, "Carne y pescado"],
+  [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza|fuet|espetec|longaniza|salchichon|sobrasada|lomo|pavo|morcilla|butifarra|mortadela|cecina|picada|burger (de |mixta)|pelota de cocido|para cocido|gamba|langostino|calamar|sepia|dorada|lubina|bacalao/, "Carne y pescado"],
   [/leche|lacteo|yogur|queso|huevo|mantequilla|postre|nata|kefir|batido/, "Lácteos y huevos"],
-  [/\bpan\b|panes|panader|boller|pasteler|galleta|tostada|bizcocho|magdalena|croissant/, "Panadería"],
-  [/agua|refresco|zumo|bodega|vino|cerveza|licor|cafe|infusi|cacao|bebida|tonica|gaseosa|\bcola\b|isotonic|energetic|sidra|cava/, "Bebidas"],
-  [/aceite|especia|salsa|arroz|pasta|legumbre|conserva|cereal|azucar|harina|caldo|sopa|aperitivo|snack|patatas fritas|chocolate|dulce|mermelada|despensa|frutos secos|miel|vinagre|sal\b/, "Despensa"],
+  [/\bpan\b|panes|panader|boller|pasteler|galleta|tostada|bizcocho|magdalena|croissant|tortillas? de trigo|wrap|picos|colines|regaña|fartons?|ensaimada|donut/, "Panadería"],
+  [/agua|refresco|zumo|bodega|vino|cerveza|licor|cafe|infusi|cacao|bebida|tonica|gaseosa|\bcola\b|isotonic|energetic|sidra|cava|ginebra|\bron\b|whisky|vodka|brandy|vermut|bitter|anis|tequila|centenario|mosto|kombucha|horchata|\bte\b|\bte verde/, "Bebidas"],
+  [/aceite|especia|salsa|arroz|pasta|legumbre|conserva|cereal|azucar|harina|caldo|sopa|aperitivo|snack|patatas fritas|chocolate|dulce|mermelada|despensa|frutos secos|miel|vinagre|sal\b|escabeche|sardinillas|berberecho|atun (claro|en )|bonito del norte|anchoas|nuez|nueces|almendra|cacahuete|pistacho|habas|garbanzo|lenteja|alubia|judia|maiz|aceituna|pepinillo|tomate triturado|levadura|cereales|bombones|kit ?kat|kinder|huesitos|chocolatina|turron|mostaza|chicle|caramelo|golosina|gominola|barrita|gelatina/, "Despensa"],
 ];
 export function guessCat(...texts: string[]) {
+  // Lo que está en una sección de helados es congelado aunque la subsección se llame "Bombones".
+  if (texts.slice(0, -1).some(t => /helad/.test(norm(t || "")))) return "Congelados";
   for (const t of texts) {
     const n = norm(t || "");
     if (!n) continue;
@@ -154,12 +157,15 @@ export function consumRows(page: any): Row[] {
     const brand = String(pd.brand?.name ?? "").trim();
     // productType 3: fruta o verdura que se vende por piezas, a precio aproximado.
     const name = desc + (p.productType === 3 ? " · Pieza aprox." : "");
-    const cats = (p.categories ?? []).map((c: any) => c.name).join(" ");
+    // Consum mete muchos productos en categorías genéricas ("Despensa", "Ofertas en despensa"): esas cuentan solo al final.
+    const allCats = (p.categories ?? []).map((c: any) => String(c.name ?? ""));
+    const GENERIC = /despensa|oferta|novedad|alimentacion|promocion|destacad|black|navidad/i;
+    const cats = allCats.filter((c: string) => !GENERIC.test(norm(c))).join(" ");
     out.push({
       sid: "consum", ext_id: String(p.code ?? p.id), name, brand, ean: String(p.ean ?? ""),
       price: weighed ? r3(per || price) : price, ref_price: per > 0 ? r3(per / factor) : null, ref_unit: unit, amount, unit,
       img: String(pd.imageURL || (p.media ?? []).find((m: any) => m?.url)?.url || ""), url: String(pd.url ?? ""), offer: [...new Set(offers)].join(" · "),
-      cat: guessCat(cats, name), search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
+      cat: (c => c !== "Otros" ? c : guessCat(allCats.join(" ")))(guessCat(cats, name)), search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
     });
   }
   return out;

@@ -197,8 +197,23 @@ function catArt(cat, size = 56) {
   return `<svg class="art" viewBox="0 0 48 48" width="${size}" height="${size}" style="--h:${h}" aria-hidden="true"><g fill="currentColor">${svg}</g></svg>`;
 }
 const pimg = (p, cls = 'thumb') => p.img
-  ? `<img class="${cls}" src="${esc(p.img)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'${cls} ph',innerHTML:this.dataset.ph}))" data-ph="${esc(catArt(p.cat))}">`
+  ? `<img class="${cls}" src="${esc(p.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="imgFail(this)" data-ph="${esc(catArt(p.cat))}" data-ean="${esc(p.ean || '')}" data-pid="${esc(p.id || '')}">`
   : `<span class="${cls} ph">${catArt(p.cat)}</span>`;
+// Una foto que no carga (algunas tiendas no dejan enseñar sus fotos fuera de su web): se prueba la de Open Food Facts
+// por el código de barras; si tampoco hay, el dibujo de la categoría. Si el producto es tuyo, se queda con la nueva.
+const imgOff = {};
+window.imgFail = async el => {
+  const ph = () => el.isConnected && el.replaceWith(Object.assign(document.createElement('span'), {className: el.className + ' ph', innerHTML: el.dataset.ph}));
+  const ean = el.dataset.ean, bad = el.getAttribute('src');
+  if (el.dataset.tried || !validEan(ean)) return ph();
+  el.dataset.tried = 1;
+  const url = await (imgOff[ean] ??= offLookup(ean).then(d => d?.img || ''));
+  if (!url || url === bad) return ph();
+  el.src = url;
+  const p = el.dataset.pid && prod(el.dataset.pid);
+  if (p && p.img === bad && canEdit(p)) { p.img = url; sync.prod(p); save(); }
+  if (el.closest('#fPrev') && $('#fImg')?.value === bad) $('#fImg').value = url;
+};
 async function shrink(file, max, q = .82) {
   const bmp = await createImageBitmap(file);
   const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
@@ -459,7 +474,7 @@ function pickStore(r) {
   $('#offMsg').textContent = `Datos de ${store(r.sid).name}. Mejor un nombre genérico ("Leche entera") para comparar entre marcas: luego podrás vincularlo también con las otras tiendas.`;
   afterSave = pid => linkStore(pid, r);
   // La tienda no trae foto: se busca por el código de barras en Open Food Facts.
-  if (!r.img && validEan(r.ean)) offLookup(r.ean).then(d => { if (d?.img && $('#prodForm') && !$('#fImg').value) { $('#fImg').value = d.img; $('#fPrev').innerHTML = `<img class="pic big" src="${esc(d.img)}" alt="">`; } });
+  if (!r.img && validEan(r.ean)) offLookup(r.ean).then(d => { if (d?.img && $('#prodForm') && !$('#fImg').value) { $('#fImg').value = d.img; $('#fPrev').innerHTML = `<img class="pic big" src="${esc(d.img)}" alt="" referrerpolicy="no-referrer">`; } });
 }
 
 function priceForm(pid, sid) {
@@ -1036,7 +1051,7 @@ function offerCard(r, i) {
   const pid = (S.links || []).find(l => l.sid === r.sid && l.ext_id === r.ext_id)?.pid, p = pid && prod(pid), inList = p && L().some(x => x.pid === pid);
   return `<div class="pcard offc">${r.pct >= 1 ? `<span class="offpct">−${Math.round(r.pct)} %</span>` : ''}
     <button class="ghost pbody" data-act="${p ? 'openProd' : 'offPick'}" data-pid="${esc(pid || '')}" data-i="${i}">
-      ${r.img ? `<img class="pic" src="${esc(r.img)}" alt="" loading="lazy" onerror="this.outerHTML=this.nextElementSibling.innerHTML"><template>${`<span class="pic ph">${catArt(r.cat)}</span>`}</template>` : `<span class="pic ph">${catArt(r.cat)}</span>`}
+      ${r.img ? `<img class="pic" src="${esc(r.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML=this.nextElementSibling.innerHTML"><template>${`<span class="pic ph">${catArt(r.cat)}</span>`}</template>` : `<span class="pic ph">${catArt(r.cat)}</span>`}
       <span class="name">${esc(r.name)}</span><span class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</span>
       <span class="tag warn" style="align-self:flex-start;white-space:normal">${esc(r.offer)}</span>
       <span class="price">${rowPrice(r)}</span></button>
@@ -1457,7 +1472,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.2</p>`;
+    <p class="mute">SuperCompara · versión 0.8.3</p>`;
 }
 
 /* ---------- Cuenta ---------- */
