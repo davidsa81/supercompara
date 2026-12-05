@@ -261,7 +261,16 @@ function openDlg(html) { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if
 function closeDlg() { $('#dlg').close(); }
 const sizeTxt = p => `${String(p.amount).replace('.', ',')} ${p.unit === 'l' ? 'L' : p.unit}`;
 const storeOpts = (sel, all) => (all ? S.stores : activeStores()).map(s => `<option value="${esc(s.id)}"${s.id===sel?' selected':''}>${esc(s.name)}</option>`).join('');
-const dot = sid => `<span class="dot" style="background:${esc(store(sid).color)}"></span>`;
+// Logo de cada supermercado: el icono oficial de su web (servicio de iconos de Google). Si no carga, o si es un súper
+// añadido a mano, el punto de color de siempre.
+const STORE_WEB = {mercadona: 'mercadona.es', consum: 'consum.es', carrefour: 'carrefour.es', lidl: 'lidl.es', aldi: 'aldi.es',
+  dia: 'dia.es', alcampo: 'alcampo.es', eroski: 'eroski.es', supercor: 'supercor.es', hipercor: 'hipercor.es',
+  elcorteingles: 'elcorteingles.es', costco: 'costco.es', familycash: 'familycash.es', hiperber: 'hiperber.com',
+  masymas: 'masymas.com', ahorramas: 'ahorramas.com', bm: 'bmsupermercados.es', coviran: 'coviran.es', spar: 'spar.es', lupa: 'superlupa.com'};
+const dotOnly = sid => `<span class="dot" style="background:${esc(store(sid).color)}"></span>`;
+const dot = sid => STORE_WEB[sid]
+  ? `<img class="slogo" src="https://www.google.com/s2/favicons?domain=${STORE_WEB[sid]}&amp;sz=64" alt="" width="18" height="18" loading="lazy" referrerpolicy="no-referrer" style="--c:${esc(store(sid).color)}" onerror="this.outerHTML='<span class=&quot;dot&quot; style=&quot;background:'+this.style.getPropertyValue('--c')+'&quot;></span>'">`
+  : dotOnly(sid);
 const X = `<button class="ghost" data-act="close" aria-label="Cerrar">✕</button>`;
 
 const needLogin = () => CL.enabled && !CL.user && !S.offline;
@@ -1490,7 +1499,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.8</p>`;
+    <p class="mute">SuperCompara · versión 0.8.9</p>`;
 }
 
 /* ---------- Cuenta ---------- */
