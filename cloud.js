@@ -5,6 +5,9 @@ window.SCCloud = (() => {
   const enabled = !!(C.supabaseUrl && C.supabaseAnonKey);
   const SB_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/+esm';
   const OUTBOX = 'supercompara.outbox';
+  // Fotos de tiendas que no dejan enseñarlas desde otra web: se piden a través de la función "img" de Supabase.
+  const PROXY_IMG = /^https:\/\/cdn-consum\.aktiosdigitalservices\.com\//;
+  const imgSrc = u => enabled && PROXY_IMG.test(u || '') ? `${C.supabaseUrl.replace(/\/$/, '')}/functions/v1/img?u=${encodeURIComponent(u)}` : u;
   let sb = null, user = null, flushing = null;
 
   async function client() {
@@ -196,6 +199,6 @@ window.SCCloud = (() => {
     return data;
   }
 
-  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs, setImage,
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs, setImage, imgSrc,
     get user() { return user; }};
 })();

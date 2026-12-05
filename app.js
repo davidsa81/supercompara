@@ -197,14 +197,14 @@ function catArt(cat, size = 56) {
   return `<svg class="art" viewBox="0 0 48 48" width="${size}" height="${size}" style="--h:${h}" aria-hidden="true"><g fill="currentColor">${svg}</g></svg>`;
 }
 const pimg = (p, cls = 'thumb') => p.img
-  ? `<img class="${cls}" src="${esc(p.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="imgFail(this)" data-ph="${esc(catArt(p.cat))}" data-ean="${esc(p.ean || '')}" data-pid="${esc(p.id || '')}">`
+  ? `<img class="${cls}" src="${esc(CL.imgSrc ? CL.imgSrc(p.img) : p.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="imgFail(this)" data-ph="${esc(catArt(p.cat))}" data-ean="${esc(p.ean || '')}" data-pid="${esc(p.id || '')}" data-src="${esc(p.img)}">`
   : `<span class="${cls} ph">${catArt(p.cat)}</span>`;
 // Una foto que no carga (algunas tiendas no dejan enseñar sus fotos fuera de su web): se prueba la de Open Food Facts
 // por el código de barras; si tampoco hay, el dibujo de la categoría. Si el producto es tuyo, se queda con la nueva.
 const imgOff = {};
 window.imgFail = async el => {
   const ph = () => el.isConnected && el.replaceWith(Object.assign(document.createElement('span'), {className: el.className + ' ph', innerHTML: el.dataset.ph}));
-  const ean = el.dataset.ean, bad = el.getAttribute('src');
+  const ean = el.dataset.ean, bad = el.dataset.src ?? el.getAttribute('src');
   if (el.dataset.tried || !validEan(ean)) return ph();
   el.dataset.tried = 1;
   const url = await (imgOff[ean] ??= offLookup(ean).then(d => d?.img || ''));
@@ -1478,7 +1478,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.5</p>`;
+    <p class="mute">SuperCompara · versión 0.8.6</p>`;
 }
 
 /* ---------- Cuenta ---------- */

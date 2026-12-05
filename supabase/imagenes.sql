@@ -3,7 +3,9 @@
 -- Pone foto a los productos que no tienen, sacándola del catálogo de Mercadona, Consum y Dia:
 --   1) del producto de la tienda con el que está vinculado,  2) del que tiene el mismo código de barras,
 --   3) del más parecido por nombre y de la misma categoría (para los genéricos que vienen de los tickets: "Banana", "Leche entera"…).
--- Nunca cambia una foto que ya existe (las que haces tú o las de Open Food Facts se respetan).
+-- Las fotos de Open Food Facts (las suben los usuarios: a veces con la mano, encima de la mesa…) se cambian por la foto
+-- de estudio de la tienda cuando el producto está vinculado con ella o tiene el mismo código de barras.
+-- Nunca cambia las fotos que haces tú.
 
 create or replace function public.fill_product_images(only_pid text default null) returns int
 language plpgsql security definer set search_path = '' as $$
@@ -16,14 +18,16 @@ begin
         from public.product_links l join public.store_products sp on sp.sid = l.sid and sp.ext_id = l.ext_id
         where sp.img <> ''
         order by l.pid, case l.sid when 'mercadona' then 0 when 'consum' then 1 else 2 end) s
-  where p.id = s.pid and p.img = '' and (only_pid is null or p.id = only_pid);
+  where p.id = s.pid and (p.img = '' or p.img ~ '^https://(images|static)\.openfoodfacts\.org/') and p.img <> s.img
+    and (only_pid is null or p.id = only_pid);
   get diagnostics k = row_count; n := n + k;
 
   -- 2) Mismo código de barras.
   update public.products p set img = s.img
   from (select distinct on (ean) ean, img from public.store_products
         where ean <> '' and img <> '' order by ean, case sid when 'mercadona' then 0 when 'consum' then 1 else 2 end) s
-  where p.ean <> '' and p.ean = s.ean and p.img = '' and (only_pid is null or p.id = only_pid);
+  where p.ean <> '' and p.ean = s.ean and (p.img = '' or p.img ~ '^https://(images|static)\.openfoodfacts\.org/') and p.img <> s.img
+    and (only_pid is null or p.id = only_pid);
   get diagnostics k = row_count; n := n + k;
 
   -- 3) Por nombre: el producto de la tienda más parecido, de la misma categoría.
