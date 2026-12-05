@@ -1316,23 +1316,21 @@ select public.fill_product_images() as fotos_puestas;
 
 <section class="step"><div class="n">11</div><div>
 <h2>Fotos de Consum (función img)</h2>
-<p>Consum no deja que otras webs enseñen sus fotos, y por eso en la app salía el dibujo de la categoría. Esta función descarga la foto de la tienda y se la pasa a la app. Solo sirve fotos de las tiendas y de Open Food Facts.</p>
+<p>Algunas fotos de Consum no se ven en la app. Esta función intenta descargarlas desde Supabase, identificándose como SuperCompara (sin hacerse pasar por la web de la tienda). Si Consum no la da, la app usa la foto de Mercadona, Dia u otra tienda con el mismo código de barras y, en último lugar, la de Open Food Facts. Solo sirve fotos de las tiendas y de Open Food Facts.</p>
 <ol><li><b>Edge Functions</b> → <b>Deploy a new function</b> → <b>Via Editor</b>. Nombre: <code>img</code> (exactamente así).</li>
 <li>Borra el código de ejemplo, pega el de abajo y pulsa <b>Deploy function</b>.</li>
 <li>En la función, pestaña <b>Details</b> → desactiva <b>Verify JWT</b> (o <b>Enforce JWT verification</b>) y guarda. Es necesario: una foto no puede enviar tu sesión.</li></ol>
 <details><summary><span>index.ts (función img)</span></summary><pre id="c-fn3">// SuperCompara · fotos de las tiendas a través de Supabase.
-// Algunas tiendas (Consum) no dejan que otra web enseñe sus fotos: el navegador las pide aquí, esta función las
-// descarga de la tienda y las devuelve. Solo fotos de las tiendas y de Open Food Facts; nada más.
+// El navegador pide aquí la foto y esta función la descarga de la tienda, identificándose como SuperCompara (no se hace
+// pasar por un navegador ni por la web de la tienda). Si la tienda no la da, la app usa la de otra tienda o la de
+// Open Food Facts. Solo fotos de las tiendas y de Open Food Facts; nada más.
 // Despliegue: Edge Functions → Deploy a new function → nombre &quot;img&quot; → pegar esto → en Details, &quot;Verify JWT&quot; desactivado
 // (una etiqueta &lt;img&gt; no puede enviar la sesión).
 
-const HOSTS: Record&lt;string, string&gt; = {
-  &quot;cdn-consum.aktiosdigitalservices.com&quot;: &quot;https://tienda.consum.es/&quot;,
-  &quot;prod-mercadona.imgix.net&quot;: &quot;https://tienda.mercadona.es/&quot;,
-  &quot;www.dia.es&quot;: &quot;https://www.dia.es/&quot;,
-  &quot;images.openfoodfacts.org&quot;: &quot;&quot;,
-  &quot;static.openfoodfacts.org&quot;: &quot;&quot;,
-};
+const HOSTS = new Set([
+  &quot;cdn-consum.aktiosdigitalservices.com&quot;, &quot;prod-mercadona.imgix.net&quot;, &quot;www.dia.es&quot;,
+  &quot;images.openfoodfacts.org&quot;, &quot;static.openfoodfacts.org&quot;,
+]);
 const MAX = 2 * 1024 * 1024;
 const cors = {&quot;Access-Control-Allow-Origin&quot;: &quot;*&quot;, &quot;Cross-Origin-Resource-Policy&quot;: &quot;cross-origin&quot;};
 const fail = (status: number, msg: string) =&gt;
@@ -1343,15 +1341,10 @@ Deno.serve(async (req) =&gt; {
   if (req.method !== &quot;GET&quot;) return fail(405, &quot;Solo GET&quot;);
   let u: URL;
   try { u = new URL(new URL(req.url).searchParams.get(&quot;u&quot;) || &quot;&quot;); } catch { return fail(400, &quot;Falta la dirección de la foto&quot;); }
-  const referer = HOSTS[u.hostname];
-  if (u.protocol !== &quot;https:&quot; || referer === undefined) return fail(403, &quot;Solo fotos de las tiendas&quot;);
+  if (u.protocol !== &quot;https:&quot; || !HOSTS.has(u.hostname)) return fail(403, &quot;Solo fotos de las tiendas&quot;);
   try {
     const r = await fetch(u, {
-      headers: {
-        &quot;User-Agent&quot;: &quot;Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36&quot;,
-        &quot;Accept&quot;: &quot;image/avif,image/webp,image/*,*/*;q=0.8&quot;,
-        ...(referer ? {&quot;Referer&quot;: referer} : {}),
-      },
+      headers: {&quot;User-Agent&quot;: &quot;SuperCompara/1.0 (comparador de precios personal)&quot;, &quot;Accept&quot;: &quot;image/*&quot;},
       redirect: &quot;follow&quot;,
     });
     const type = r.headers.get(&quot;content-type&quot;) || &quot;&quot;;

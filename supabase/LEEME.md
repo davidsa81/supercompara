@@ -72,7 +72,7 @@ Opcionales en Secrets: `SYNC_POSTAL_CODE` (por defecto 30510), `SYNC_STORES` (po
 **SQL Editor**: pega [`imagenes.sql`](imagenes.sql) y **Run** (después de `precios-automaticos.sql`). Pone foto a los productos que no tienen (tienda vinculada, mismo código de barras o el más parecido del catálogo por nombre) y lo repite cada noche. Prefiere las fotos de Mercadona, luego Dia, otras tiendas y Consum; Open Food Facts solo en último lugar. Las tuyas no se tocan.
 
 ## 11. Fotos de Consum (función `img`)
-**Edge Functions → Deploy a new function**, nombre `img`, pega [`functions/img/index.ts`](functions/img/index.ts) y **Deploy**. En **Details**, desactiva **Verify JWT**. Consum no deja enseñar sus fotos desde otra web: la función las descarga y se las pasa a la app (solo fotos de las tiendas y de Open Food Facts).
+**Edge Functions → Deploy a new function**, nombre `img`, pega [`functions/img/index.ts`](functions/img/index.ts) y **Deploy**. En **Details**, desactiva **Verify JWT**. Intenta descargar las fotos de Consum que no se ven en la app, identificándose como SuperCompara; si no las da, la app usa la de otra tienda o la de Open Food Facts (solo fotos de las tiendas y de Open Food Facts).
 
 ## Hacer Premium a alguien (hasta que montemos los pagos)
 **Table Editor → profiles** → en la fila de la persona cambia `plan` a `premium`. Opcional: `premium_until` con la fecha de fin.
