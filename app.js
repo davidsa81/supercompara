@@ -263,7 +263,7 @@ function optimize() {
 let tab = 'inicio', catFilter = '', query = '', shopStore = '';
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2600); }
 function openDlg(html) { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); $('#dlgBody').scrollTop = 0; }
-function closeDlg() { $('#dlg').close(); }
+function closeDlg() { $('#dlg').close(); if (renderLater && !busyTyping()) { renderLater = false; render(); } }
 const sizeTxt = p => `${String(p.amount).replace('.', ',')} ${p.unit === 'l' ? 'L' : p.unit}`;
 const storeOpts = (sel, all) => (all ? S.stores : activeStores()).map(s => `<option value="${esc(s.id)}"${s.id===sel?' selected':''}>${esc(s.name)}</option>`).join('');
 // Logo de cada supermercado: el icono oficial de su web (servicio de iconos de Google). Si no carga, o si es un súper
@@ -1510,7 +1510,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.1</p>`;
+    <p class="mute">SuperCompara · versión 0.9.2</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1794,9 +1794,14 @@ async function autoLinkNow(pid, quiet) {
     if (best && !linkOf(pid, sid)) { linkStore(pid, best.r, true); done.push(store(sid).name); }
   }
   save();
-  if (done.length) { if (!quiet) toast(`${p.name}: precio también en ${done.join(' y ')}`); if (!$('#dlg').open) render(); }
+  if (done.length) { if (!quiet) toast(`${p.name}: precio también en ${done.join(' y ')}`); softRender(); }
   return done.length;
 }
+// Repinta sin molestar: si estás escribiendo en un campo o hay una ventana abierta, espera a que termines.
+let renderLater = false;
+const busyTyping = () => $('#dlg').open || document.activeElement?.matches?.('input, textarea, select');
+function softRender() { if (busyTyping()) renderLater = true; else render(); }
+document.addEventListener('focusout', () => setTimeout(() => { if (renderLater && !busyTyping()) { renderLater = false; render(); } }, 300));
 // Al abrir la lista: lo que no tiene precio en alguna tienda online se intenta vincular (una vez por semana).
 let autoListRun = false;
 function autoLinkList() {
