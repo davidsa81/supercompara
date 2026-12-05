@@ -1361,6 +1361,161 @@ Deno.serve(async (req) =&gt; {
 <p class="note">Mientras no esté desplegada, la app usa la foto de Open Food Facts por el código de barras (si la hay).</p>
 </div></section>
 
+<section class="step"><div class="n">12</div><div>
+<h2>Probar más tiendas (Alcampo, Eroski, El Corte Inglés)</h2>
+<p>Comprueba desde Supabase si los catálogos online de estas tiendas se pueden leer de forma abierta. Se identifica como SuperCompara, respeta las normas de cada web (su <code>robots.txt</code>) y no pide lo que prohíben. No guarda nada.</p>
+<ol><li><b>Edge Functions</b> → <b>Deploy a new function</b> → <b>Via Editor</b>. Nombre: <code>probar-tiendas</code>.</li>
+<li>Pega el código de abajo y pulsa <b>Deploy function</b>.</li>
+<li>En <b>Details</b>, desactiva <b>Verify JWT</b> y guarda.</li>
+<li>Abre en el navegador la dirección de la función (está en <b>Details</b>, termina en <code>/functions/v1/probar-tiendas</code>). Tarda unos segundos.</li>
+<li>Copia el texto del recuadro de abajo de la página y pégamelo en el chat.</li></ol>
+<details><summary><span>index.ts (función probar-tiendas)</span></summary><pre id="c-fn4">// SuperCompara · prueba de tiendas (Supabase Edge Function &quot;probar-tiendas&quot;)
+// Comprueba, desde Supabase, si los catálogos online de Alcampo, Eroski y El Corte Inglés se pueden leer de forma
+// abierta, para saber de cuáles se pueden traer precios y ofertas cada noche.
+// - Se identifica como SuperCompara (no se hace pasar por un navegador).
+// - Antes de nada lee el robots.txt de cada web (las normas para programas automáticos) y NO pide lo que prohíbe.
+// - Solo pide unas pocas direcciones fijas, una vez, y no guarda nada. No acepta direcciones de fuera.
+// Despliegue: Edge Functions → Deploy a new function → nombre &quot;probar-tiendas&quot; → pegar esto → Deploy.
+// En Details, desactiva &quot;Verify JWT&quot; para poder abrirla en el navegador. Cuando acabes, puedes borrarla.
+
+const UA = &quot;SuperCompara/1.0 (comparador de precios personal; prueba de acceso)&quot;;
+const BOT = &quot;supercompara&quot;;
+
+type Probe = { label: string; url: string };
+const STORES: { id: string; name: string; site: string; probes: Probe[] }[] = [
+  {
+    id: &quot;alcampo&quot;, name: &quot;Alcampo&quot;, site: &quot;https://www.compraonline.alcampo.es&quot;,
+    probes: [
+      { label: &quot;Búsqueda (API)&quot;, url: &quot;https://www.compraonline.alcampo.es/api/v5/products/search?limit=5&amp;offset=0&amp;term=leche&quot; },
+      { label: &quot;Búsqueda (web)&quot;, url: &quot;https://www.compraonline.alcampo.es/search?q=leche&quot; },
+      { label: &quot;Promociones (web)&quot;, url: &quot;https://www.compraonline.alcampo.es/promotions&quot; },
+    ],
+  },
+  {
+    id: &quot;eroski&quot;, name: &quot;Eroski&quot;, site: &quot;https://supermercado.eroski.es&quot;,
+    probes: [
+      { label: &quot;Búsqueda (web)&quot;, url: &quot;https://supermercado.eroski.es/es/search/results/?q=leche&quot; },
+      { label: &quot;Ofertas (web)&quot;, url: &quot;https://supermercado.eroski.es/es/ofertas/&quot; },
+    ],
+  },
+  {
+    id: &quot;elcorteingles&quot;, name: &quot;El Corte Inglés&quot;, site: &quot;https://www.elcorteingles.es&quot;,
+    probes: [
+      { label: &quot;Búsqueda supermercado (web)&quot;, url: &quot;https://www.elcorteingles.es/supermercado/buscar/?term=leche&quot; },
+      { label: &quot;Ofertas supermercado (web)&quot;, url: &quot;https://www.elcorteingles.es/supermercado/ofertas/&quot; },
+    ],
+  },
+];
+
+// ---------- robots.txt ----------
+type Rule = { allow: boolean; path: string };
+function parseRobots(txt: string): Rule[] {
+  // Grupos &quot;User-agent&quot;: se usa el de SuperCompara si existe; si no, el de &quot;*&quot;.
+  const groups: { agents: string[]; rules: Rule[] }[] = [];
+  let cur: { agents: string[]; rules: Rule[] } | null = null, lastWasAgent = false;
+  for (const raw of txt.split(/\r?\n/)) {
+    const line = raw.replace(/#.*/, &quot;&quot;).trim();
+    const m = line.match(/^([a-z-]+)\s*:\s*(.*)$/i);
+    if (!m) continue;
+    const k = m[1].toLowerCase(), v = m[2].trim();
+    if (k === &quot;user-agent&quot;) {
+      if (!cur || !lastWasAgent) { cur = { agents: [], rules: [] }; groups.push(cur); }
+      cur.agents.push(v.toLowerCase()); lastWasAgent = true;
+    } else {
+      lastWasAgent = false;
+      if (cur &amp;&amp; (k === &quot;allow&quot; || k === &quot;disallow&quot;) &amp;&amp; v) cur.rules.push({ allow: k === &quot;allow&quot;, path: v });
+    }
+  }
+  const mine = groups.filter(g =&gt; g.agents.some(a =&gt; a !== &quot;*&quot; &amp;&amp; BOT.includes(a)));
+  const pick = mine.length ? mine : groups.filter(g =&gt; g.agents.includes(&quot;*&quot;));
+  return pick.flatMap(g =&gt; g.rules);
+}
+function ruleMatches(rule: string, path: string): boolean {
+  const re = &quot;^&quot; + rule.replace(/[.+?^${}()|[\]\\]/g, &quot;\\$&amp;&quot;).replace(/\*/g, &quot;.*&quot;).replace(/\\\$$/, &quot;$&quot;);
+  return new RegExp(re).test(path);
+}
+// La regla más larga que coincide manda; si empatan, gana Allow.
+function allowed(rules: Rule[], url: string): { ok: boolean; rule: string } {
+  const u = new URL(url), path = u.pathname + u.search;
+  let best: Rule | null = null;
+  for (const r of rules) {
+    if (!ruleMatches(r.path, path)) continue;
+    if (!best || r.path.length &gt; best.path.length || (r.path.length === best.path.length &amp;&amp; r.allow)) best = r;
+  }
+  return best ? { ok: best.allow, rule: `${best.allow ? &quot;Allow&quot; : &quot;Disallow&quot;}: ${best.path}` } : { ok: true, rule: &quot;(ninguna regla)&quot; };
+}
+
+// ---------- Resumen de lo que devuelve cada dirección ----------
+function summarize(type: string, body: string) {
+  if (type.includes(&quot;json&quot;)) {
+    try {
+      const j = JSON.parse(body);
+      const keys = j &amp;&amp; typeof j === &quot;object&quot; ? Object.keys(j).slice(0, 12) : [];
+      const arrays = keys.filter(k =&gt; Array.isArray(j[k])).map(k =&gt; `${k}[${j[k].length}]`);
+      return { formato: &quot;JSON&quot;, claves: keys.join(&quot;, &quot;), listas: arrays.join(&quot;, &quot;) };
+    } catch { return { formato: &quot;JSON (no se pudo leer)&quot; }; }
+  }
+  const ld = [...body.matchAll(/&lt;script[^&gt;]*application\/ld\+json[^&gt;]*&gt;([\s\S]*?)&lt;\/script&gt;/gi)].map(m =&gt; m[1]);
+  const products = ld.reduce((n, x) =&gt; n + (x.match(/&quot;@type&quot;\s*:\s*&quot;Product&quot;/g)?.length ?? 0), 0);
+  return {
+    formato: type.split(&quot;;&quot;)[0] || &quot;?&quot;,
+    precios_en_pagina: (body.match(/\d+[.,]\d{2}\s*(€|&amp;euro;|EUR)/g) ?? []).length,
+    productos_json_ld: products,
+    datos_incrustados: /__NEXT_DATA__|__INITIAL_STATE__|window\.__PRELOADED_STATE__|__NUXT__/.test(body) ? &quot;sí&quot; : &quot;no&quot;,
+    parece_bloqueo: /captcha|access denied|acceso denegado|are you a robot|incapsula|perimeterx|datadome/i.test(body) ? &quot;sí&quot; : &quot;no&quot;,
+  };
+}
+
+async function get(url: string, accept: string) {
+  const t0 = Date.now();
+  try {
+    const r = await fetch(url, { headers: { &quot;User-Agent&quot;: UA, &quot;Accept&quot;: accept, &quot;Accept-Language&quot;: &quot;es-ES,es;q=0.9&quot; }, redirect: &quot;follow&quot;, signal: AbortSignal.timeout(15000) });
+    const body = (await r.text()).slice(0, 2_000_000);
+    return { status: r.status, type: r.headers.get(&quot;content-type&quot;) || &quot;&quot;, body, ms: Date.now() - t0, final: r.url };
+  } catch (e) {
+    return { status: 0, type: &quot;&quot;, body: &quot;&quot;, ms: Date.now() - t0, final: url, error: String((e as Error)?.message || e).slice(0, 160) };
+  }
+}
+
+async function probeStore(s: typeof STORES[number]) {
+  const rb = await get(s.site + &quot;/robots.txt&quot;, &quot;text/plain&quot;);
+  const rules = rb.status === 200 ? parseRobots(rb.body) : [];
+  const results = [];
+  for (const p of s.probes) {
+    const a = allowed(rules, p.url);
+    if (!a.ok) { results.push({ prueba: p.label, url: p.url, robots: a.rule, resultado: &quot;No se pide: robots.txt no lo permite&quot; }); continue; }
+    const r = await get(p.url, p.url.includes(&quot;/api/&quot;) ? &quot;application/json&quot; : &quot;text/html&quot;);
+    results.push({
+      prueba: p.label, url: p.url, robots: a.rule, estado: r.status, ms: r.ms,
+      ...(r.final !== p.url ? { redirige_a: r.final } : {}),
+      ...(&quot;error&quot; in r ? { error: r.error } : summarize(r.type, r.body)),
+    });
+    await new Promise(ok =&gt; setTimeout(ok, 1000));   // con calma: una petición por segundo
+  }
+  return { tienda: s.name, robots_txt: rb.status === 200 ? `${rules.length} reglas para nosotros` : `no disponible (${rb.status || rb.error})`, pruebas: results };
+}
+
+const esc = (x: unknown) =&gt; String(x ?? &quot;&quot;).replace(/[&amp;&lt;&gt;&quot;]/g, c =&gt; ({ &quot;&amp;&quot;: &quot;&amp;amp;&quot;, &quot;&lt;&quot;: &quot;&amp;lt;&quot;, &quot;&gt;&quot;: &quot;&amp;gt;&quot;, '&quot;': &quot;&amp;quot;&quot; }[c]!));
+
+Deno.serve(async (req) =&gt; {
+  const out = { fecha: new Date().toISOString(), tiendas: await Promise.all(STORES.map(probeStore)) };
+  if (new URL(req.url).searchParams.get(&quot;formato&quot;) === &quot;json&quot;)
+    return new Response(JSON.stringify(out, null, 2), { headers: { &quot;Content-Type&quot;: &quot;application/json; charset=utf-8&quot; } });
+  const json = JSON.stringify(out, null, 2);
+  const html = `&lt;!doctype html&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;meta name=&quot;viewport&quot; content=&quot;width=device-width,initial-scale=1&quot;&gt;
+&lt;title&gt;Prueba de tiendas&lt;/title&gt;&lt;style&gt;body{font:15px system-ui;margin:16px;max-width:900px}table{border-collapse:collapse;width:100%;margin:8px 0 20px}
+td,th{border:1px solid #ccc;padding:6px;text-align:left;vertical-align:top;font-size:13px}textarea{width:100%;height:220px}&lt;/style&gt;
+&lt;h1&gt;Prueba de tiendas&lt;/h1&gt;&lt;p&gt;Copia el texto del recuadro de abajo y pégaselo a Claude.&lt;/p&gt;
+${out.tiendas.map(t =&gt; `&lt;h2&gt;${esc(t.tienda)}&lt;/h2&gt;&lt;p&gt;robots.txt: ${esc(t.robots_txt)}&lt;/p&gt;&lt;table&gt;&lt;tr&gt;&lt;th&gt;Prueba&lt;/th&gt;&lt;th&gt;robots.txt&lt;/th&gt;&lt;th&gt;Resultado&lt;/th&gt;&lt;/tr&gt;
+${t.pruebas.map((p: any) =&gt; `&lt;tr&gt;&lt;td&gt;${esc(p.prueba)}&lt;/td&gt;&lt;td&gt;${esc(p.robots)}&lt;/td&gt;&lt;td&gt;${esc(p.resultado ?? `HTTP ${p.estado} · ${p.formato ?? p.error ?? &quot;&quot;}${p.parece_bloqueo === &quot;sí&quot; ? &quot; · parece bloqueo&quot; : &quot;&quot;}`)}&lt;/td&gt;&lt;/tr&gt;`).join(&quot;&quot;)}&lt;/table&gt;`).join(&quot;&quot;)}
+&lt;textarea readonly onclick=&quot;this.select()&quot;&gt;${esc(json)}&lt;/textarea&gt;`;
+  return new Response(html, { headers: { &quot;Content-Type&quot;: &quot;text/html; charset=utf-8&quot; } });
+});
+</pre>
+<div class="copybar"><button data-copy="c-fn4">Copiar código</button><span class="ok" aria-live="polite"></span></div></details>
+<p class="note">Cuando me pases el resultado, puedes borrar la función (<b>Edge Functions</b> → la función → <b>Delete</b>).</p>
+</div></section>
+
 <section class="step"><div class="n">+</div><div>
 <h2>Después, cuando lo necesites</h2>
 <p><b>Hacer Premium a alguien</b> (hasta que haya pagos): <b>Table Editor → profiles</b> → en su fila cambia <code>plan</code> a <code>premium</code>. Opcional: <code>premium_until</code> con la fecha de fin.</p>

@@ -74,6 +74,9 @@ Opcionales en Secrets: `SYNC_POSTAL_CODE` (por defecto 30510), `SYNC_STORES` (po
 ## 11. Fotos de Consum (función `img`)
 **Edge Functions → Deploy a new function**, nombre `img`, pega [`functions/img/index.ts`](functions/img/index.ts) y **Deploy**. En **Details**, desactiva **Verify JWT**. Intenta descargar las fotos de Consum que no se ven en la app, identificándose como SuperCompara; si no las da, la app usa la de otra tienda o la de Open Food Facts (solo fotos de las tiendas y de Open Food Facts).
 
+## 12. Probar más tiendas (opcional)
+**Edge Functions → Deploy a new function**, nombre `probar-tiendas`, pega [`functions/probar-tiendas/index.ts`](functions/probar-tiendas/index.ts), **Deploy** y desactiva **Verify JWT**. Ábrela en el navegador: dice si los catálogos de Alcampo, Eroski y El Corte Inglés se pueden leer respetando su `robots.txt`. Luego se puede borrar.
+
 ## Hacer Premium a alguien (hasta que montemos los pagos)
 **Table Editor → profiles** → en la fila de la persona cambia `plan` a `premium`. Opcional: `premium_until` con la fecha de fin.
 
