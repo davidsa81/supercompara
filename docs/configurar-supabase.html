@@ -1121,6 +1121,35 @@ from public.store_products group by 1;</pre>
 <p class="note">En la app: <b>Productos → Buscar en Mercadona, Consum y Dia</b> para añadir productos con foto y precio, o en la ficha de un producto → <b>Precios automáticos → Vincular</b>. Los productos con el mismo código de barras se vinculan solos. Mercadona solo da el código de barras en la ficha de cada producto, así que se completan poco a poco (600 por noche).</p>
 </div></section>
 
+<section class="step"><div class="n">8</div><div>
+<h2>Avisos de bajada de precio</h2>
+<p>Guarda en tu cuenta los productos que vigilas con la campanita 🔔 (y su precio objetivo), para verlos en todos tus dispositivos. Sin este paso los avisos funcionan igual, pero la campanita se queda solo en el dispositivo donde la pulses.</p>
+<ol><li><b>SQL Editor → New query</b>, pega esto y pulsa <b>Run</b>.</li></ol>
+<details open><summary><span>alertas.sql</span></summary><pre id="c-sql3">-- SuperCompara · avisos de bajada de precio
+-- Pégalo entero en Supabase → SQL Editor → New query → Run, DESPUÉS de schema.sql. Se puede ejecutar más de una vez.
+-- Guarda en tu cuenta los productos que vigilas (y el precio objetivo, si pones uno), para verlos en todos tus dispositivos.
+
+create table if not exists public.price_watches (
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  pid text not null references public.products on delete cascade,
+  target numeric,                    -- avisar cuando cueste esto o menos (en €/kg, €/docena, €/envase… como se muestre el producto)
+  created_at timestamptz not null default now(),
+  primary key (user_id, pid)
+);
+
+alter table public.price_watches enable row level security;
+revoke all on public.price_watches from anon;
+grant select, insert, update, delete on public.price_watches to authenticated;
+grant all on public.price_watches to service_role;
+
+drop policy if exists &quot;propios&quot; on public.price_watches;
+create policy &quot;propios&quot; on public.price_watches for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+</pre>
+<div class="copybar"><button data-copy="c-sql3">Copiar SQL</button><span class="ok" aria-live="polite"></span></div></details>
+<p class="note">En la app: <b>Inicio</b> muestra las bajadas de precio de los últimos 14 días, y en <b>Ajustes → Avisos de precio</b> eliges desde qué porcentaje avisar y activas las notificaciones del móvil.</p>
+</div></section>
+
 <section class="step"><div class="n">+</div><div>
 <h2>Después, cuando lo necesites</h2>
 <p><b>Hacer Premium a alguien</b> (hasta que haya pagos): <b>Table Editor → profiles</b> → en su fila cambia <code>plan</code> a <code>premium</code>. Opcional: <code>premium_until</code> con la fecha de fin.</p>

@@ -249,6 +249,7 @@ function render() {
   if (booting) { v.innerHTML = '<p class="empty">Cargando tus datos…</p>'; return; }
   if (needLogin()) { v.innerHTML = viewLogin(); return; }
   v.innerHTML = {inicio: viewInicio, lista: viewLista, productos: viewProductos, tickets: viewTickets, tienda: viewTienda, ajustes: viewAjustes}[tab]();
+  navBadge();
 }
 const sampleBanner = () => S.sample ? `<div class="banner">Estás viendo <b>datos de ejemplo con precios inventados</b>. Bórralos en <b>Ajustes</b> cuando empieces con los tuyos.</div>` : '';
 
@@ -318,7 +319,7 @@ function viewProductos() {
     ${online() ? `<button class="wide" data-act="storeFind" style="width:100%;margin-bottom:10px">🔎 Buscar en Mercadona, Consum y Dia</button>` : ''}
     <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>`;
   if (!list.length) return h + `<div class="empty">No hay productos${q||catFilter?' con ese filtro':''}. Pulsa <b>Nuevo</b> o escanea un código.</div>`;
-  const groups = {};
+  const groups = {}, drops = new Map(priceAlerts().filter(a => a.kind === 'drop').map(a => [a.p.id, a]));
   list.forEach(p => (groups[p.cat] ||= []).push(p));
   for (const c of [...CAT_NAMES, ...Object.keys(groups).filter(c => !CATS[c])]) {
     if (!groups[c]) continue;
@@ -326,7 +327,7 @@ function viewProductos() {
       const b = bestFor(p.id), inList = L().some(i => i.pid === p.id);
       return `<div class="pcard"><button class="ghost pbody" data-act="openProd" data-pid="${esc(p.id)}">${pimg(p, 'pic')}
         <span class="name">${esc(p.name)}</span><span class="mute">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))}</span>
-        ${b ? `<span class="price">${(c => `${eur(c.v)} <small>${c.lab}</small>`)(cmpPrice(p, b.e))}</span><span class="mute">${dot(b.s.id)} ${esc(b.s.name)}</span>` : `<span class="tag warn">sin precios</span>`}</button>
+        ${drops.has(p.id) ? `<span class="tag" style="align-self:flex-start">▼ ${pctTxt(-drops.get(p.id).drop)} en ${esc(store(drops.get(p.id).sid).name)}</span>` : ''}${b ? `<span class="price">${(c => `${eur(c.v)} <small>${c.lab}</small>`)(cmpPrice(p, b.e))}</span><span class="mute">${dot(b.s.id)} ${esc(b.s.name)}</span>` : `<span class="tag warn">sin precios</span>`}</button>
         <button class="sm addl${inList ? ' in' : ''}" data-act="addList" data-pid="${esc(p.id)}">${inList ? 'En lista ✓' : '+ Lista'}</button></div>`;
     }).join('') + `</div>`;
   }
@@ -367,6 +368,7 @@ function prodDetail(pid) {
     </tbody></table>
     ${priceMode(p) === 'kg' && p.unit === 'ud' ? `<p class="banner" style="margin:8px 0 0">Este producto está guardado por unidades. Para compararlo por kilo, pulsa <b>Editar</b> y pon cantidad 1 y unidad kg (los precios por pieza sin peso no se pueden pasar a €/kg).</p>` : ''}
     <p class="mute" style="margin:6px 0 0">${priceMode(p) === 'envase' ? `Precio por envase de ${esc(sizeTxt(p))} (si la tienda lo vende en otro tamaño, se calcula para este).` : priceMode(p) === 'unit' ? `Precio por ${esc(canWord(p))} de ${esc(sizeTxt(p))}, también en los packs.` : priceMode(p) === 'docena' ? 'Precio por docena, aunque se venda en otros tamaños.' : 'Precio por kilo.'}</p>
+    ${watchBlock(pid)}
     ${online() ? autoBlock(pid) : ''}
     <h3>Añadir precio</h3>${priceForm(pid, S.home)}
     ${hist.length ? `<details style="margin-top:14px"><summary>Historial (${hist.length})</summary><table><tbody>${hist.map(e => `<tr><td>${esc(fdate(e.date))}</td><td>${esc(store(e.sid).name)}</td><td class="num">${eur(e.price)}</td><td class="num"><button class="sm ghost" data-act="delPrice" data-id="${esc(e.id)}" data-pid="${esc(pid)}" aria-label="Borrar precio">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}
@@ -930,9 +932,154 @@ function monthChart(mine) {
     <p class="mute legend"><span class="sw bm"></span>Meses anteriores <span class="sw bc"></span>Mes en curso${avgLine ? ` <span class="sw avgk"></span>Media ${eur(avg)}` : ''}</p>
     <details><summary class="mute">Ver los datos</summary><table><thead><tr><th>Mes</th><th class="num">Tickets</th><th class="num">Gasto</th></tr></thead><tbody>${shown.map(m => `<tr><td>${esc(mLabel(m, true))}</td><td class="num">${tot[m].n}</td><td class="num">${eur(tot[m].v)}</td></tr>`).join('')}</tbody></table></details></div>`;
 }
+/* ---------- Avisos de bajada de precio ----------
+   Se vigilan los productos marcados con la campanita y, si está activado, los de tu lista y los que has comprado
+   en los últimos 4 meses. Hay aviso cuando el último precio de una tienda (de los últimos 14 días) es más bajo que
+   el anterior de esa misma tienda, cuando sale una oferta nueva o cuando se llega a tu precio objetivo. */
+const W = () => ((S.watch ||= {})[S.cur] ||= {});
+const ACFG = () => (S.alertCfg ||= {auto: true, min: 3, notify: false});
+const ALERT_DAYS = 14;
+function followed() {
+  const w = W(), out = new Map(Object.keys(w).map(pid => [pid, 'watch']));
+  if (ACFG().auto) {
+    L().forEach(i => out.has(i.pid) || out.set(i.pid, 'list'));
+    const since = ymd(addMonths(new Date(), -4));
+    S.tickets.filter(t => t.uid === S.cur && t.date >= since).forEach(t => t.lines.forEach(l => out.has(l.pid) || out.set(l.pid, 'bought')));
+  }
+  return out;
+}
+let alertMemo = null;
+function priceAlerts() {
+  const fol = followed(), w = W(), cfg = ACFG();
+  const sig = [S.prices.length, S.tickets.length, L().length, S.cur, JSON.stringify(w), JSON.stringify(cfg), activeStores().map(s => s.id).join()].join('|');
+  if (alertMemo && alertMemo.sig === sig && alertMemo.day === today()) return alertMemo.list;
+  const on = new Set(activeStores().map(s => s.id)), cut = ymd(new Date(Date.now() - ALERT_DAYS * 864e5)), cut90 = ymd(new Date(Date.now() - 90 * 864e5));
+  const by = {};
+  for (const e of S.prices) if (fol.has(e.pid) && on.has(e.sid)) (by[e.pid] ||= []).push(e);
+  const out = [];
+  for (const [pid, why] of fol) {
+    const p = prod(pid), es = by[pid]; if (!p || !es) continue;
+    es.sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+    const per = {}; es.forEach(e => (per[e.sid] ||= []).push(e));
+    const last = Object.values(per).map(h => h[h.length - 1]);
+    const recent = es.filter(e => e.date >= cut90), min90 = Math.min(...recent.map(e => unitPrice(e).v));
+    for (const h of Object.values(per)) {
+      const now = h[h.length - 1]; if (now.date < cut) continue;
+      const prev = h.length > 1 ? h[h.length - 2] : null, up = unitPrice(now), pu = prev && unitPrice(prev);
+      const drop = pu && pu.u === up.u && pu.v > 0 ? (pu.v - up.v) / pu.v * 100 : 0;
+      const newOffer = now.offer && (!prev || prev.offer !== now.offer);
+      if (drop < cfg.min && !newOffer) continue;
+      const c = cmpPrice(p, now);
+      out.push({key: now.id, kind: drop >= cfg.min ? 'drop' : 'offer', p, sid: now.sid, a: prev ? cmpPrice(p, prev).v : null, b: c.v, lab: c.lab, drop, date: now.date, offer: now.offer || '',
+        low: recent.length >= 3 && up.v <= min90 + 1e-9, why});
+    }
+    const t = +w[pid]?.t;
+    if (t > 0) {
+      const hit = last.map(e => ({e, v: cmpPrice(p, e).v})).filter(x => x.v <= t + 1e-9).sort((a, b) => a.v - b.v)[0];
+      if (hit && !out.some(a => a.key === hit.e.id)) out.push({key: 't' + hit.e.id, kind: 'target', p, sid: hit.e.sid, a: t, b: hit.v, lab: cmpPrice(p, hit.e).lab, drop: 0, date: hit.e.date, offer: hit.e.offer || '', why});
+    }
+  }
+  out.sort((x, y) => y.date.localeCompare(x.date) || (y.kind === 'target') - (x.kind === 'target') || y.drop - x.drop);
+  alertMemo = {sig, day: today(), list: out};
+  return out;
+}
+const seenOf = () => ((S.seen ||= {})[S.cur] ||= []);
+const unseenAlerts = () => { const s = new Set(seenOf()); return priceAlerts().filter(a => !s.has(a.key)); };
+function markSeen(keys) { const s = seenOf(); keys.forEach(k => s.includes(k) || s.push(k)); S.seen[S.cur] = s.slice(-500); save(); }
+function alertText(a) {
+  const n = a.p.name, sn = store(a.sid).name;
+  if (a.kind === 'target') return `${n} ya está a ${eur(a.b)} ${a.lab} en ${sn} (tu objetivo: ${eur(a.a)})`;
+  if (a.kind === 'offer') return `${n} en oferta en ${sn}: ${a.offer} · ${eur(a.b)} ${a.lab}`;
+  return `${n} baja a ${eur(a.b)} ${a.lab} en ${sn} (antes ${eur(a.a)}, −${Math.round(a.drop)} %)`;
+}
+function alertRow(a, isNew) {
+  const right = a.kind === 'drop' ? `<b class="num down">▼ ${pctTxt(-a.drop)}</b>` : a.kind === 'target' ? `<span class="tag">Objetivo</span>` : `<span class="tag warn">Oferta</span>`;
+  const sub = a.kind === 'drop' ? `${eur(a.a)} → <b>${eur(a.b)}</b> ${esc(a.lab)}` : a.kind === 'target' ? `<b>${eur(a.b)}</b> ${esc(a.lab)} · objetivo ${eur(a.a)}` : `${esc(a.offer)} · <b>${eur(a.b)}</b> ${esc(a.lab)}`;
+  return `<button class="ghost item tleft al${isNew ? ' new' : ''}" style="width:100%" data-act="openProd" data-pid="${esc(a.p.id)}">${pimg(a.p)}
+    <span class="grow"><span class="name">${esc(a.p.name)}</span>${isNew ? ' <span class="tag">Nuevo</span>' : ''}${a.offer && a.kind !== 'offer' ? ` <span class="tag warn">${esc(a.offer)}</span>` : ''}${a.low ? ' <span class="tag">Mínimo en 3 meses</span>' : ''}<br>
+    <span class="mute">${dot(a.sid)} ${esc(store(a.sid).name)} · ${sub} · ${esc(fdate(a.date).slice(0, 5))}</span></span>${right}</button>`;
+}
+// Bloque de avisos del panel de inicio. Al verlo, los avisos dejan de contar como nuevos.
+function alertsBlock() {
+  const all = priceAlerts(), fol = followed(), seen = new Set(seenOf());
+  const nW = Object.keys(W()).length;
+  let h = `<div class="card alerts"><div class="row" style="align-items:center"><b class="grow">🔔 Bajadas de precio</b><button class="sm ghost" data-act="alertCfg">Ajustar</button></div>`;
+  if (!all.length) h += `<p class="mute" style="margin:6px 0 0">${fol.size ? `Vigilando <b>${fol.size} productos</b>${nW ? ` (${nW} con la campanita)` : ''}. Sin bajadas en los últimos ${ALERT_DAYS} días; te avisaré aquí cuando bajen.` : 'Pulsa 🔔 en un producto para que te avise cuando baje de precio.'}</p>`;
+  else {
+    h += all.slice(0, 5).map(a => alertRow(a, !seen.has(a.key))).join('');
+    if (all.length > 5) h += `<button class="sm" data-act="allAlerts" style="width:100%;margin-top:6px">Ver los ${all.length} avisos</button>`;
+  }
+  h += `</div>`;
+  const nw = all.filter(a => !seen.has(a.key)).map(a => a.key);
+  if (nw.length) setTimeout(() => { if (tab === 'inicio') { markSeen(nw); navBadge(); } }, 1500);
+  return h;
+}
+function navBadge() {
+  const b = document.querySelector('nav.tabs [data-tab=inicio]'); if (!b) return;
+  const n = needLogin() ? 0 : unseenAlerts().length;
+  let s = b.querySelector('.nb');
+  if (!n) { s?.remove(); return; }
+  if (!s) { s = document.createElement('span'); s.className = 'nb'; b.appendChild(s); }
+  s.textContent = n > 9 ? '9+' : n; s.setAttribute('aria-label', `${n} avisos nuevos`);
+}
+// Notificación del sistema (al abrir o volver a la app) con los avisos que aún no se han notificado.
+async function notifyAlerts() {
+  if (!ACFG().notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const done = new Set((S.notified ||= []));
+  const fresh = unseenAlerts().filter(a => !done.has(a.key));
+  if (!fresh.length) return;
+  S.notified = [...S.notified, ...fresh.map(a => a.key)].slice(-500); save();
+  const reg = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
+  const show = (title, body, tag) => reg ? reg.showNotification(title, {body, tag, icon: 'icon-512.png', badge: 'icon-512.png', data: {tab: 'inicio'}}) : new Notification(title, {body, tag, icon: 'icon-512.png'});
+  try {
+    if (fresh.length <= 3) for (const a of fresh) await show(a.kind === 'target' ? '🎯 Precio objetivo' : a.kind === 'offer' ? '🏷️ Oferta' : '🔔 Ha bajado de precio', alertText(a), 'sc-' + a.key);
+    else await show(`🔔 ${fresh.length} bajadas de precio`, fresh.slice(0, 3).map(alertText).join('\n') + '\n…', 'sc-resumen');
+  } catch (e) {}
+}
+function alertCfgDlg() {
+  const c = ACFG(), perm = 'Notification' in window ? Notification.permission : 'unsupported';
+  const nW = Object.keys(W()).length;
+  openDlg(`<div class="hd"><h2>Avisos de precio</h2>${X}</div>
+    <div class="card"><label style="display:flex;gap:10px;align-items:center;margin:0;color:var(--ink)"><input type="checkbox" id="acAuto" class="chk" ${c.auto ? 'checked' : ''}> Vigilar también mi lista y lo que he comprado en los últimos 4 meses</label>
+    <label for="acMin">Avisar cuando baje al menos</label><select id="acMin">${[1, 3, 5, 10, 15].map(v => `<option value="${v}"${v === c.min ? ' selected' : ''}>${v} %</option>`).join('')}</select>
+    <p class="mute" style="margin-bottom:0">Productos con la campanita: <b>${nW}</b>. Para añadir uno, ábrelo y pulsa <b>🔔 Avisarme si baja</b>; ahí también puedes poner un precio objetivo.</p></div>
+    <div class="card"><b>Notificaciones en este dispositivo</b>
+    <p class="mute" style="margin:4px 0 10px">${perm === 'unsupported' ? 'Este navegador no permite notificaciones. En iPhone, añade la app a la pantalla de inicio primero.'
+      : perm === 'denied' ? 'Las notificaciones están bloqueadas para esta web. Actívalas en los ajustes del navegador.'
+      : c.notify && perm === 'granted' ? 'Activadas: te aviso con una notificación cuando abras la app y haya bajadas nuevas (los precios de las tiendas se actualizan cada noche).'
+      : 'Recibe una notificación cuando abras la app y haya bajadas nuevas.'}</p>
+    ${perm === 'unsupported' || perm === 'denied' ? '' : c.notify && perm === 'granted' ? '<button data-act="notifyOff">Desactivar notificaciones</button>' : '<button class="pri" data-act="notifyOn">Activar notificaciones</button>'}</div>`);
+}
+async function enableNotify() {
+  const r = await Promise.resolve(Notification.requestPermission()).catch(() => 'denied');
+  ACFG().notify = r === 'granted'; save(); alertCfgDlg();
+  if (r !== 'granted') return;
+  toast('Notificaciones activadas');
+  const reg = await navigator.serviceWorker?.getRegistration?.().catch(() => null), body = 'Así te avisaré cuando baje el precio de lo que compras.';
+  try { reg ? await reg.showNotification('SuperCompara', {body, icon: 'icon-512.png', tag: 'sc-prueba'}) : new Notification('SuperCompara', {body}); } catch (e) {}
+  notifyAlerts();
+}
+function allAlertsDlg() {
+  const seen = new Set(seenOf());
+  openDlg(`<div class="hd"><h2>Bajadas de precio</h2>${X}</div><p class="mute" style="margin-top:0">Últimos ${ALERT_DAYS} días, en los supermercados que comparas.</p><div class="card">${priceAlerts().map(a => alertRow(a, !seen.has(a.key))).join('')}</div>`);
+}
+// Bloque de la ficha del producto: campanita y precio objetivo.
+function watchBlock(pid) {
+  const p = prod(pid), w = W()[pid], why = followed().get(pid), lab = cmpPrice(p, {price: 1, amount: p.amount, unit: p.unit}).lab;
+  return `<div class="card watch"><div class="row"><b class="grow">🔔 Avisos de precio</b><button class="sm${w ? ' on' : ''}" data-act="watch" data-pid="${esc(pid)}" aria-pressed="${!!w}">${w ? 'Avisándote ✓' : 'Avisarme si baja'}</button></div>
+    ${w ? `<form id="watchForm" data-pid="${esc(pid)}" style="margin-top:6px"><label for="wT">Precio objetivo (opcional): avisarme cuando cueste como mucho</label><div class="row"><input id="wT" inputmode="decimal" placeholder="Sin objetivo" value="${w.t ? String(w.t).replace('.', ',') : ''}" style="width:130px"><span class="mute grow">${esc(lab)}</span><button class="sm">Guardar</button></div><p class="mute" style="margin:6px 0 0">Aunque no pongas objetivo, te aviso de cualquier bajada y de las ofertas.</p></form>`
+      : why && ACFG().auto ? `<p class="mute" style="margin:4px 0 0">Ya lo vigilo porque ${why === 'list' ? 'está en tu lista' : 'lo has comprado hace poco'}. Con la campanita lo vigilo siempre y puedes poner un precio objetivo.</p>` : ''}</div>`;
+}
+function setWatch(pid, on, t) {
+  const w = W();
+  if (on) { w[pid] = {t: t > 0 ? t : null}; if (online()) CL.put('price_watches', {user_id: CL.user.id, pid, target: w[pid].t}, 'user_id,pid'); }
+  else { delete w[pid]; if (online()) CL.del('price_watches', {user_id: CL.user.id, pid}); }
+  save();
+}
+
 function viewInicio() {
   const mine = S.tickets.filter(t => t.uid === S.cur);
-  let h = sampleBanner() + `<h2>${who('Mi resumen', 'Resumen')}</h2>`;
+  let h = sampleBanner() + `<h2>${who('Mi resumen', 'Resumen')}</h2>` + alertsBlock();
   if (!mine.length) return h + `<div class="card empty"><p>Aquí verás <b>cuánto gastas</b>, en qué tiendas y en qué productos, y <b>cuánto podrías ahorrar</b>.</p><p>Empieza escaneando un ticket de la compra.</p><button class="pri" data-act="goTab" data-tab="tickets">Escanear un ticket</button></div>`;
   const P = dashPeriod();
   const cur = mine.filter(t => t.date >= P.from && t.date <= P.to), prev = mine.filter(t => t.date >= P.pFrom && t.date <= P.pTo);
@@ -1081,6 +1228,7 @@ function viewAjustes() {
       ${S.cfg.key ? `<p class="mute" style="margin:4px 0 0">Proveedor: <b>${AI_NAME[aiKind(S.cfg.key)]}</b> · modelo que se usará: <b>${esc(aiModel(aiKind(S.cfg.key)))}</b></p>` : ''}
       <label for="model">Modelo (opcional)</label><input id="model" list="modelList" autocomplete="off" placeholder="Vacío = el recomendado" value="${esc(S.cfg.model || '')}">
       <datalist id="modelList">${['gpt-5-mini','gpt-5','gpt-4.1-mini','gpt-4o-mini','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5','gemini-2.5-flash','gemini-2.5-pro'].map(m => `<option value="${m}">`).join('')}</datalist></div>`}
+    <h3>Avisos de precio</h3><div class="card"><div class="row"><span class="grow mute">Bajadas de precio, ofertas y precio objetivo de lo que compras${ACFG().notify ? ' · notificaciones activadas' : ''}.</span><button data-act="alertCfg">Ajustar avisos</button></div></div>
     <h3>Supermercados</h3><div class="card">${S.stores.map(s => `<div class="item">${dot(s.id)}<span class="grow">${esc(s.name)}</span>
       <label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" data-act="storeOn" data-sid="${esc(s.id)}" ${s.on?'checked':''} class="chk"> Comparar</label></div>`).join('')}
       <form id="addStore" class="row" style="margin-top:10px"><input id="newStore" placeholder="Añadir otro súper" class="grow" style="width:auto"><button>Añadir</button></form></div>
@@ -1088,7 +1236,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.6.1</p>`;
+    <p class="mute">SuperCompara · versión 0.7.0</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1118,11 +1266,16 @@ function applyPull(d) {
   S.tickets = d.tickets.map(t => ({...t, uid: id, total: +t.total}));
   if (d.profile.home) S.home = d.profile.home;
   if (d.profile.cp) S.cfg.cp = d.profile.cp;
+  if (Array.isArray(d.watches)) {
+    const local = (S.watch ||= {})[id] || {};
+    if (d.watches.length || !Object.keys(local).length) S.watch[id] = Object.fromEntries(d.watches.map(w => [w.pid, {t: w.target != null ? +w.target : null}]));
+    else Object.entries(local).forEach(([pid, w]) => prod(pid) && CL.put('price_watches', {user_id: id, pid, target: w.t ?? null}, 'user_id,pid'));
+  }
   S.scans = d.scans; S.sample = false; S.syncedUid = id;
   lastPull = Date.now(); save();
 }
 async function pullNow(quiet) {
-  try { applyPull(await CL.pull()); if (repairWeighed()) render(); repairFresh(); }
+  try { applyPull(await CL.pull()); if (repairWeighed()) render(); repairFresh(); notifyAlerts(); }
   catch (e) { if (!quiet) toast('Sin conexión: muestro los datos guardados en el móvil.'); }
 }
 async function afterLogin() {
@@ -1157,7 +1310,7 @@ function accountDlg() {
     ${CL.pending() ? `<p class="mute">${CL.pending()} cambios pendientes de enviar (se envían al recuperar la conexión).</p>` : ''}`);
 }
 async function boot() {
-  if (!CL.enabled) { repairWeighed(); return render(); }
+  if (!CL.enabled) { repairWeighed(); notifyAlerts(); return render(); }
   CL.onAuth((ev, u) => {
     if (ev === 'PASSWORD_RECOVERY') openDlg(`<div class="hd"><h2>Nueva contraseña</h2>${X}</div><form id="newPass"><input id="np" type="password" minlength="6" autocomplete="new-password" required><button class="pri" style="width:100%;margin-top:10px">Guardar</button></form>`);
     if (ev === 'SIGNED_IN' && u && S.syncedUid !== u.id && !booting) afterLogin();
@@ -1305,6 +1458,11 @@ document.addEventListener('click', e => {
   if (a === 'cat') { catFilter = b.dataset.c; return render(); }
   if (a === 'newProd') { afterSave = null; return openDlg(prodForm()); }
   if (a === 'openProd') return prodDetail(pid);
+  if (a === 'watch') { const on = !W()[pid]; setWatch(pid, on); toast(on ? 'Te avisaré cuando baje de precio' : 'Ya no vigilo este producto'); prodDetail(pid); return render(); }
+  if (a === 'alertCfg') return alertCfgDlg();
+  if (a === 'allAlerts') return allAlertsDlg();
+  if (a === 'notifyOn') return enableNotify();
+  if (a === 'notifyOff') { ACFG().notify = false; save(); return alertCfgDlg(); }
   if (a === 'dashRange') { dashRange = b.dataset.r; return render(); }
   if (a === 'goTab') { tab = b.dataset.tab; render(); return scrollTo(0, 0); }
   if (a === 'editProd') { afterSave = null; return openDlg(prodForm(prod(pid))); }
@@ -1399,6 +1557,7 @@ document.addEventListener('submit', e => {
     if (f.dataset.shop) { closeDlg(); render(); return; }
     prodDetail(pid); return render();
   }
+  if (f.id === 'watchForm') { const t = num($('#wT').value); setWatch(f.dataset.pid, true, t); toast(t > 0 ? `Te aviso cuando cueste ${eur(t)} o menos` : 'Precio objetivo quitado'); prodDetail(f.dataset.pid); return render(); }
   if (f.id === 'addStore') {
     const name = $('#newStore').value.trim(); if (!name) return;
     S.stores.push({id: uid(), name, color: `hsl(${Math.floor(Math.random()*360)} 60% 45%)`, on: true}); save(); return render();
@@ -1416,6 +1575,8 @@ document.addEventListener('change', async e => {
   if (t.id === 'myName') { me().name = t.value.trim() || me().name; sync.profile(); save(); render(); }
   if (t.id === 'apiKey') { S.cfg.key = t.value.trim(); save(); toast(S.cfg.key ? `Clave de ${AI_NAME[aiKind(S.cfg.key)]} guardada` : 'Clave borrada'); render(); }
   if (t.id === 'model') { S.cfg.model = t.value.trim(); save(); render(); }
+  if (t.id === 'acAuto') { ACFG().auto = t.checked; save(); render(); }
+  if (t.id === 'acMin') { ACFG().min = +t.value; save(); render(); }
   if (t.id === 'shopStore') { shopStore = t.value; render(); }
   if (t.dataset.act === 'storeOn') { store(t.dataset.sid).on = t.checked; save(); render(); }
   if (t.id === 'scanFile' && t.files[0]) decodeImage(t.files[0]);

@@ -62,6 +62,9 @@ Cada noche el servidor recorre las tiendas online de Mercadona (precios de tu c�
 
 Opcionales en Secrets: `SYNC_POSTAL_CODE` (por defecto 30510), `SYNC_STORES` (por defecto `mercadona,consum,dia`), `SYNC_EAN_PER_DAY` (por defecto 600).
 
+## 8. Avisos de bajada de precio
+**SQL Editor**: pega [`alertas.sql`](alertas.sql) y **Run**. Guarda en tu cuenta los productos que vigilas con la campanita 🔔 y su precio objetivo (sin este paso se quedan solo en el dispositivo).
+
 ## Hacer Premium a alguien (hasta que montemos los pagos)
 **Table Editor → profiles** → en la fila de la persona cambia `plan` a `premium`. Opcional: `premium_until` con la fecha de fin.
 
