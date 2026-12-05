@@ -1051,7 +1051,7 @@ function offerCard(r, i) {
   const pid = (S.links || []).find(l => l.sid === r.sid && l.ext_id === r.ext_id)?.pid, p = pid && prod(pid), inList = p && L().some(x => x.pid === pid);
   return `<div class="pcard offc">${r.pct >= 1 ? `<span class="offpct">−${Math.round(r.pct)} %</span>` : ''}
     <button class="ghost pbody" data-act="${p ? 'openProd' : 'offPick'}" data-pid="${esc(pid || '')}" data-i="${i}">
-      ${r.img ? `<img class="pic" src="${esc(r.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML=this.nextElementSibling.innerHTML"><template>${`<span class="pic ph">${catArt(r.cat)}</span>`}</template>` : `<span class="pic ph">${catArt(r.cat)}</span>`}
+      ${pimg({img: r.img || (validEan(r.ean) ? 'data:,' : ''), cat: r.cat, ean: r.ean}, 'pic')}
       <span class="name">${esc(r.name)}</span><span class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</span>
       <span class="tag warn" style="align-self:flex-start;white-space:normal">${esc(r.offer)}</span>
       <span class="price">${rowPrice(r)}</span></button>
@@ -1472,7 +1472,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.3</p>`;
+    <p class="mute">SuperCompara · versión 0.8.4</p>`;
 }
 
 /* ---------- Cuenta ---------- */
