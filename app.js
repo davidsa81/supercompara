@@ -1023,6 +1023,12 @@ function loadOffers(force) {
   return offLoading ||= CL.storeOffers().then(rows => { offErr = ''; offCache = {at: Date.now(), rows: rows.map(r => ({...r, ...offerInfo(r)}))}; return offCache.rows; })
     .catch(e => { offErr = e.message || String(e); return null; }).finally(() => { offLoading = null; });
 }
+// Pide las ofertas una vez y, al llegar, repinta la pantalla en la que estés (Inicio u Ofertas): antes, si se pedían desde
+// Inicio y te ibas a Ofertas mientras cargaban, Ofertas se quedaba en "Cargando ofertas…".
+function needOffers() {
+  if (offCache || offLoading || offErr || !online() || !CL.storeOffers) return;
+  loadOffers().then(() => { if ((offCache || offErr) && (tab === 'ofertas' || tab === 'inicio') && !$('#dlg').open) render(); });
+}
 // Descuento de una oferta: "Antes 2,85 €" → precio anterior; "3x2", "2ª unidad al 50 %", "-20 %" → descuento medio comprando la oferta.
 function offerInfo(r) {
   const o = norm(r.offer || ''), m = (r.offer || '').match(/Antes (\d+[.,]\d{2})/);
@@ -1060,7 +1066,7 @@ function offerCard(r, i) {
 }
 let offShown = [];
 function offList() {
-  if (!offCache) return `<p class="empty">${offErr ? 'No se pudieron cargar las ofertas: ' + esc(offErr) : 'Cargando ofertas…'}</p>`;
+  if (!offCache) return offErr ? `<div class="empty"><p>No se pudieron cargar las ofertas: ${esc(offErr)}</p><button data-act="offRetry">Reintentar</button></div>` : `<p class="empty">Cargando ofertas…</p>`;
   const ctx = offerCtx(), words = CL.searchWords(OFF.q);
   let rows = offCache.rows.filter(r => activeStores().some(s => s.id === r.sid) && (!OFF.sid || r.sid === OFF.sid) && (!OFF.cat || r.cat === OFF.cat)
     && words.every(w => r.search.includes(w)));
@@ -1076,7 +1082,7 @@ function offList() {
 function viewOfertas() {
   let h = `<h2>Ofertas</h2>`;
   if (!online()) return h + `<div class="empty">Las ofertas vienen de los precios automáticos de Mercadona, Consum y Dia: ${CL.enabled ? 'entra con tu cuenta para verlas.' : 'necesitan la app conectada a Supabase.'}</div>`;
-  if (!offCache && !offLoading) loadOffers().then(() => { if (tab === 'ofertas') render(); });
+  needOffers();
   const sids = offCache ? [...new Set(offCache.rows.map(r => r.sid))].filter(s => store(s).on !== false) : [];
   const cats = offCache ? CAT_NAMES.filter(c => offCache.rows.some(r => r.cat === c)) : [];
   h += `<p class="mute" style="margin-top:-6px">Las ofertas de hoy en las webs de las tiendas, con lo que te interesa primero. Se actualizan cada noche.</p>
@@ -1091,7 +1097,7 @@ function viewOfertas() {
 // Bloque del panel de inicio: las 4 ofertas que más te interesan.
 function offersBlock() {
   if (!online()) return '';
-  if (!offCache) { if (!offLoading) loadOffers().then(r => { if (r && tab === 'inicio' && !$('#dlg').open) render(); }); return ''; }
+  if (!offCache) { needOffers(); return ''; }
   const ctx = offerCtx(), rows = offCache.rows.filter(r => activeStores().some(s => s.id === r.sid)).map(r => ({r, s: offerScore(r, ctx)})).filter(x => x.s >= 2)
     .sort((a, b) => b.s - a.s || (b.r.pct ?? -1) - (a.r.pct ?? -1)).map(x => x.r);
   const nAll = offCache.rows.length;
@@ -1472,7 +1478,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.8.4</p>`;
+    <p class="mute">SuperCompara · versión 0.8.5</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1700,6 +1706,7 @@ document.addEventListener('click', e => {
   if (a === 'allAlerts') return allAlertsDlg();
   if (a === 'allShrinks') return allShrinksDlg();
   if (a === 'offPick') { const r = offShown[+b.dataset.i]; if (r) { storeCtx = null; pickStore(r); } return; }
+  if (a === 'offRetry') { offErr = ''; render(); return; }
   if (a === 'offMore') { OFF.limit += 48; $('#offList').innerHTML = offList(); return; }
   if (a === 'offMine') { OFF.mine = !OFF.mine; OFF.limit = 48; return render(); }
   if (a === 'offSid') { OFF.sid = b.dataset.v; OFF.limit = 48; return render(); }
