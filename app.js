@@ -319,7 +319,7 @@ function viewProductos() {
     ${online() ? `<button class="wide" data-act="storeFind" style="width:100%;margin-bottom:10px">🔎 Buscar en Mercadona, Consum y Dia</button>` : ''}
     <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>`;
   if (!list.length) return h + `<div class="empty">No hay productos${q||catFilter?' con ese filtro':''}. Pulsa <b>Nuevo</b> o escanea un código.</div>`;
-  const groups = {}, drops = new Map(priceAlerts().filter(a => a.kind === 'drop').map(a => [a.p.id, a]));
+  const groups = {}, drops = new Map(priceAlerts().filter(a => a.kind === 'drop').map(a => [a.p.id, a])), scut = ymd(new Date(Date.now() - 90 * 864e5)), shr = new Set(allShrinks().filter(x => x.pid && x.date >= scut).map(x => x.pid));
   list.forEach(p => (groups[p.cat] ||= []).push(p));
   for (const c of [...CAT_NAMES, ...Object.keys(groups).filter(c => !CATS[c])]) {
     if (!groups[c]) continue;
@@ -327,7 +327,7 @@ function viewProductos() {
       const b = bestFor(p.id), inList = L().some(i => i.pid === p.id);
       return `<div class="pcard"><button class="ghost pbody" data-act="openProd" data-pid="${esc(p.id)}">${pimg(p, 'pic')}
         <span class="name">${esc(p.name)}</span><span class="mute">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))}</span>
-        ${drops.has(p.id) ? `<span class="tag" style="align-self:flex-start">▼ ${pctTxt(-drops.get(p.id).drop)} en ${esc(store(drops.get(p.id).sid).name)}</span>` : ''}${b ? `<span class="price">${(c => `${eur(c.v)} <small>${c.lab}</small>`)(cmpPrice(p, b.e))}</span><span class="mute">${dot(b.s.id)} ${esc(b.s.name)}</span>` : `<span class="tag warn">sin precios</span>`}</button>
+        ${shr.has(p.id) ? `<span class="tag warn" style="align-self:flex-start">📉 Reduflación</span>` : ''}${drops.has(p.id) ? `<span class="tag" style="align-self:flex-start">▼ ${pctTxt(-drops.get(p.id).drop)} en ${esc(store(drops.get(p.id).sid).name)}</span>` : ''}${b ? `<span class="price">${(c => `${eur(c.v)} <small>${c.lab}</small>`)(cmpPrice(p, b.e))}</span><span class="mute">${dot(b.s.id)} ${esc(b.s.name)}</span>` : `<span class="tag warn">sin precios</span>`}</button>
         <button class="sm addl${inList ? ' in' : ''}" data-act="addList" data-pid="${esc(p.id)}">${inList ? 'En lista ✓' : '+ Lista'}</button></div>`;
     }).join('') + `</div>`;
   }
@@ -368,6 +368,7 @@ function prodDetail(pid) {
     </tbody></table>
     ${priceMode(p) === 'kg' && p.unit === 'ud' ? `<p class="banner" style="margin:8px 0 0">Este producto está guardado por unidades. Para compararlo por kilo, pulsa <b>Editar</b> y pon cantidad 1 y unidad kg (los precios por pieza sin peso no se pueden pasar a €/kg).</p>` : ''}
     <p class="mute" style="margin:6px 0 0">${priceMode(p) === 'envase' ? `Precio por envase de ${esc(sizeTxt(p))} (si la tienda lo vende en otro tamaño, se calcula para este).` : priceMode(p) === 'unit' ? `Precio por ${esc(canWord(p))} de ${esc(sizeTxt(p))}, también en los packs.` : priceMode(p) === 'docena' ? 'Precio por docena, aunque se venda en otros tamaños.' : 'Precio por kilo.'}</p>
+    ${(sh => sh.length ? `<div class="banner" style="margin:10px 0 0"><b>📉 Reduflación</b>${sh.slice(0, 3).map(x => `<div>${dot(x.sid)} ${esc(store(x.sid).name)} (${esc(fdate(x.date))}): ${shrinkTxt(x)} · <b class="up">+${Math.round(x.hidden)} %</b> por ${x.unit === 'l' ? 'litro' : x.unit === 'kg' ? 'kilo' : 'unidad'}</div>`).join('')}</div>` : '')(shrinkOf(pid))}
     ${watchBlock(pid)}
     ${online() ? autoBlock(pid) : ''}
     <h3>Añadir precio</h3>${priceForm(pid, S.home)}
@@ -932,6 +933,67 @@ function monthChart(mine) {
     <p class="mute legend"><span class="sw bm"></span>Meses anteriores <span class="sw bc"></span>Mes en curso${avgLine ? ` <span class="sw avgk"></span>Media ${eur(avg)}` : ''}</p>
     <details><summary class="mute">Ver los datos</summary><table><thead><tr><th>Mes</th><th class="num">Tickets</th><th class="num">Gasto</th></tr></thead><tbody>${shown.map(m => `<tr><td>${esc(mLabel(m, true))}</td><td class="num">${tot[m].n}</td><td class="num">${eur(tot[m].v)}</td></tr>`).join('')}</tbody></table></details></div>`;
 }
+/* ---------- Reduflación: menos cantidad por el mismo precio (o casi) ----------
+   Dos fuentes: el historial de precios de tus productos (mismo súper, envase más pequeño y el precio no baja en
+   proporción) y los cambios de tamaño que apunta el servidor en el catálogo de las tiendas online (reduflacion.sql). */
+const SHRINK_DAYS = 60;
+function fmtSize(a, u) {
+  a = +a;
+  if (u === 'kg' && a < 1) return `${Math.round(a * 1000)}\u00a0g`;
+  if (u === 'l' && a < 1) return `${Math.round(a * 1000)}\u00a0ml`;
+  return `${String(Math.round(a * 1000) / 1000).replace('.', ',')}\u00a0${u === 'l' ? 'L' : u}`;
+}
+// ¿Es reduflación pasar de (qa, pa) a (qb, pb)? Entre un 1 % y un 40 % menos de cantidad y sube el precio por kg/L/ud.
+const isShrink = (qa, pa, qb, pb) => qa > 0 && qb > 0 && pa > 0 && pb > 0 && qb < qa * .99 && qb >= qa * .6 && pb / qb > pa / qa * 1.01;
+let shrinkMemo = null;
+function allShrinks() {
+  const sig = [S.prices.length, (S.shrinks || []).length, (S.links || []).length].join('|');
+  if (shrinkMemo && shrinkMemo.sig === sig) return shrinkMemo.list;
+  const out = [], hist = {};
+  for (const e of S.prices) (hist[e.pid + '|' + e.sid] ||= []).push(e);
+  for (const h of Object.values(hist)) {
+    if (h.length < 2) continue;
+    h.sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+    for (let i = 1; i < h.length; i++) {
+      const a = h[i - 1], b = h[i], [qa, ua] = base(a.amount, a.unit), [qb, ub] = base(b.amount, b.unit);
+      if (ua !== ub || !isShrink(qa, a.price, qb, b.price)) continue;
+      out.push({key: 'r' + b.id, pid: b.pid, name: prod(b.pid)?.name || '', sid: b.sid, date: b.date, oldA: qa, newA: qb, unit: ua, oldP: a.price, newP: b.price});
+    }
+  }
+  for (const c of S.shrinks || []) {
+    const pid = (S.links || []).find(l => l.sid === c.sid && l.ext_id === c.ext_id)?.pid || null, date = String(c.changed_at).slice(0, 10);
+    const [qa, ua] = base(+c.old_amount, c.unit), [qb] = base(+c.new_amount, c.unit);
+    if (pid && out.some(o => o.pid === pid && o.sid === c.sid && Math.abs(new Date(o.date) - new Date(date)) <= 4 * 864e5)) continue;
+    out.push({key: 'c' + c.id, pid, name: pid ? prod(pid)?.name || c.name : c.name, brand: c.brand, sid: c.sid, date, oldA: qa, newA: qb, unit: ua, oldP: +c.old_price, newP: +c.new_price});
+  }
+  out.forEach(o => { o.hidden = ((o.newP / o.newA) / (o.oldP / o.oldA) - 1) * 100; o.less = (1 - o.newA / o.oldA) * 100; });
+  out.sort((a, b) => b.date.localeCompare(a.date) || b.hidden - a.hidden);
+  shrinkMemo = {sig, list: out};
+  return out;
+}
+const shrinkOf = pid => allShrinks().filter(s => s.pid === pid);
+const shrinkTxt = s => `${fmtSize(s.oldA, s.unit)}\u00a0→ ${fmtSize(s.newA, s.unit)} · ${eur(s.oldP)}\u00a0→ ${eur(s.newP)}`;
+function shrinkRow(s) {
+  const p = s.pid && prod(s.pid), inner = `${p ? pimg(p) : ''}<span class="grow"><span class="name">${esc(s.name)}</span>${s.brand ? ` <span class="mute">${esc(s.brand)}</span>` : ''}<br>
+    <span class="mute">${dot(s.sid)} ${esc(store(s.sid).name)} · ${shrinkTxt(s)} · ${esc(fdate(s.date).slice(0, 5))}</span></span>
+    <span class="num"><b class="up">+${Math.round(s.hidden)} %</b><br><span class="mute">${Math.round(s.less)} % menos</span></span>`;
+  return p ? `<button class="ghost item tleft" style="width:100%" data-act="openProd" data-pid="${esc(p.id)}">${inner}</button>` : `<div class="item">${inner}</div>`;
+}
+// Tarjeta del panel de inicio: lo detectado en los últimos 90 días (primero lo que tú compras).
+function shrinkBlock() {
+  const cut = ymd(new Date(Date.now() - 90 * 864e5)), fol = followed();
+  const list = allShrinks().filter(s => s.date >= cut).sort((a, b) => (fol.has(b.pid) - fol.has(a.pid)) || b.date.localeCompare(a.date));
+  if (!list.length) return '';
+  const mine = list.filter(s => fol.has(s.pid)).length;
+  return `<section class="dsec" style="order:7"><h3>Reduflación en los súper</h3><div class="card"><p class="mute" style="margin-top:0">Productos que ahora traen <b>menos cantidad</b> sin bajar el precio en proporción (últimos 90 días)${mine ? `: <b>${mine} de lo que tú compras</b>` : ''}. El porcentaje rojo es la subida escondida por kg, litro o unidad.</p>
+    ${list.slice(0, 4).map(shrinkRow).join('')}${list.length > 4 ? `<button class="sm" data-act="allShrinks" style="width:100%;margin-top:6px">Ver los ${list.length}</button>` : ''}</div></section>`;
+}
+function allShrinksDlg() {
+  const cut = ymd(new Date(Date.now() - 365 * 864e5)), list = allShrinks().filter(s => s.date >= cut);
+  openDlg(`<div class="hd"><h2>Reduflación</h2>${X}</div><p class="mute" style="margin-top:0">Menos cantidad por el mismo precio (o casi), en el último año. El porcentaje rojo es lo que ha subido de verdad el precio por kg, litro o unidad.</p>
+    <div class="card">${list.map(shrinkRow).join('') || '<p class="empty">Nada detectado.</p>'}</div>`);
+}
+
 /* ---------- Avisos de bajada de precio ----------
    Se vigilan los productos marcados con la campanita y, si está activado, los de tu lista y los que has comprado
    en los últimos 4 meses. Hay aviso cuando el último precio de una tienda (de los últimos 14 días) es más bajo que
@@ -951,7 +1013,7 @@ function followed() {
 let alertMemo = null;
 function priceAlerts() {
   const fol = followed(), w = W(), cfg = ACFG();
-  const sig = [S.prices.length, S.tickets.length, L().length, S.cur, JSON.stringify(w), JSON.stringify(cfg), activeStores().map(s => s.id).join()].join('|');
+  const sig = [S.prices.length, (S.shrinks || []).length, S.tickets.length, L().length, S.cur, JSON.stringify(w), JSON.stringify(cfg), activeStores().map(s => s.id).join()].join('|');
   if (alertMemo && alertMemo.sig === sig && alertMemo.day === today()) return alertMemo.list;
   const on = new Set(activeStores().map(s => s.id)), cut = ymd(new Date(Date.now() - ALERT_DAYS * 864e5)), cut90 = ymd(new Date(Date.now() - 90 * 864e5));
   const by = {};
@@ -979,6 +1041,9 @@ function priceAlerts() {
       if (hit && !out.some(a => a.key === hit.e.id)) out.push({key: 't' + hit.e.id, kind: 'target', p, sid: hit.e.sid, a: t, b: hit.v, lab: cmpPrice(p, hit.e).lab, drop: 0, date: hit.e.date, offer: hit.e.offer || '', why});
     }
   }
+  const scut = ymd(new Date(Date.now() - SHRINK_DAYS * 864e5));
+  for (const sh of allShrinks()) if (sh.pid && fol.has(sh.pid) && prod(sh.pid) && sh.date >= scut && on.has(sh.sid))
+    out.push({key: 's' + sh.key, kind: 'shrink', p: prod(sh.pid), sid: sh.sid, date: sh.date, sh, drop: 0, offer: '', why: fol.get(sh.pid)});
   out.sort((x, y) => y.date.localeCompare(x.date) || (y.kind === 'target') - (x.kind === 'target') || y.drop - x.drop);
   alertMemo = {sig, day: today(), list: out};
   return out;
@@ -989,12 +1054,13 @@ function markSeen(keys) { const s = seenOf(); keys.forEach(k => s.includes(k) ||
 function alertText(a) {
   const n = a.p.name, sn = store(a.sid).name;
   if (a.kind === 'target') return `${n} ya está a ${eur(a.b)} ${a.lab} en ${sn} (tu objetivo: ${eur(a.a)})`;
+  if (a.kind === 'shrink') return `${n} en ${sn}: ahora ${fmtSize(a.sh.newA, a.sh.unit)} en vez de ${fmtSize(a.sh.oldA, a.sh.unit)} por ${eur(a.sh.newP)} (sube un ${Math.round(a.sh.hidden)} % por ${a.sh.unit === 'l' ? 'litro' : a.sh.unit === 'kg' ? 'kilo' : 'unidad'})`;
   if (a.kind === 'offer') return `${n} en oferta en ${sn}: ${a.offer} · ${eur(a.b)} ${a.lab}`;
   return `${n} baja a ${eur(a.b)} ${a.lab} en ${sn} (antes ${eur(a.a)}, −${Math.round(a.drop)} %)`;
 }
 function alertRow(a, isNew) {
-  const right = a.kind === 'drop' ? `<b class="num down">▼ ${pctTxt(-a.drop)}</b>` : a.kind === 'target' ? `<span class="tag">Objetivo</span>` : `<span class="tag warn">Oferta</span>`;
-  const sub = a.kind === 'drop' ? `${eur(a.a)} → <b>${eur(a.b)}</b> ${esc(a.lab)}` : a.kind === 'target' ? `<b>${eur(a.b)}</b> ${esc(a.lab)} · objetivo ${eur(a.a)}` : `${esc(a.offer)} · <b>${eur(a.b)}</b> ${esc(a.lab)}`;
+  const right = a.kind === 'shrink' ? `<span class="num"><span class="tag warn">Reduflación</span><br><b class="up">+${Math.round(a.sh.hidden)} %</b></span>` : a.kind === 'drop' ? `<b class="num down">▼ ${pctTxt(-a.drop)}</b>` : a.kind === 'target' ? `<span class="tag">Objetivo</span>` : `<span class="tag warn">Oferta</span>`;
+  const sub = a.kind === 'shrink' ? shrinkTxt(a.sh) : a.kind === 'drop' ? `${eur(a.a)} → <b>${eur(a.b)}</b> ${esc(a.lab)}` : a.kind === 'target' ? `<b>${eur(a.b)}</b> ${esc(a.lab)} · objetivo ${eur(a.a)}` : `${esc(a.offer)} · <b>${eur(a.b)}</b> ${esc(a.lab)}`;
   return `<button class="ghost item tleft al${isNew ? ' new' : ''}" style="width:100%" data-act="openProd" data-pid="${esc(a.p.id)}">${pimg(a.p)}
     <span class="grow"><span class="name">${esc(a.p.name)}</span>${isNew ? ' <span class="tag">Nuevo</span>' : ''}${a.offer && a.kind !== 'offer' ? ` <span class="tag warn">${esc(a.offer)}</span>` : ''}${a.low ? ' <span class="tag">Mínimo en 3 meses</span>' : ''}<br>
     <span class="mute">${dot(a.sid)} ${esc(store(a.sid).name)} · ${sub} · ${esc(fdate(a.date).slice(0, 5))}</span></span>${right}</button>`;
@@ -1003,8 +1069,8 @@ function alertRow(a, isNew) {
 function alertsBlock() {
   const all = priceAlerts(), fol = followed(), seen = new Set(seenOf());
   const nW = Object.keys(W()).length;
-  let h = `<div class="card alerts"><div class="row" style="align-items:center"><b class="grow">🔔 Bajadas de precio</b><button class="sm ghost" data-act="alertCfg">Ajustar</button></div>`;
-  if (!all.length) h += `<p class="mute" style="margin:6px 0 0">${fol.size ? `Vigilando <b>${fol.size} productos</b>${nW ? ` (${nW} con la campanita)` : ''}. Sin bajadas en los últimos ${ALERT_DAYS} días; te avisaré aquí cuando bajen.` : 'Pulsa 🔔 en un producto para que te avise cuando baje de precio.'}</p>`;
+  let h = `<div class="card alerts"><div class="row" style="align-items:center"><b class="grow">🔔 Avisos de precio</b><button class="sm ghost" data-act="alertCfg">Ajustar</button></div>`;
+  if (!all.length) h += `<p class="mute" style="margin:6px 0 0">${fol.size ? `Vigilando <b>${fol.size} productos</b>${nW ? ` (${nW} con la campanita)` : ''}. Sin bajadas en los últimos ${ALERT_DAYS} días; te avisaré aquí cuando bajen o cuando traigan menos cantidad por el mismo precio.` : 'Pulsa 🔔 en un producto para que te avise cuando baje de precio.'}</p>`;
   else {
     h += all.slice(0, 5).map(a => alertRow(a, !seen.has(a.key))).join('');
     if (all.length > 5) h += `<button class="sm" data-act="allAlerts" style="width:100%;margin-top:6px">Ver los ${all.length} avisos</button>`;
@@ -1032,8 +1098,8 @@ async function notifyAlerts() {
   const reg = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
   const show = (title, body, tag) => reg ? reg.showNotification(title, {body, tag, icon: 'icon-512.png', badge: 'icon-512.png', data: {tab: 'inicio'}}) : new Notification(title, {body, tag, icon: 'icon-512.png'});
   try {
-    if (fresh.length <= 3) for (const a of fresh) await show(a.kind === 'target' ? '🎯 Precio objetivo' : a.kind === 'offer' ? '🏷️ Oferta' : '🔔 Ha bajado de precio', alertText(a), 'sc-' + a.key);
-    else await show(`🔔 ${fresh.length} bajadas de precio`, fresh.slice(0, 3).map(alertText).join('\n') + '\n…', 'sc-resumen');
+    if (fresh.length <= 3) for (const a of fresh) await show(a.kind === 'target' ? '🎯 Precio objetivo' : a.kind === 'shrink' ? '📉 Reduflación' : a.kind === 'offer' ? '🏷️ Oferta' : '🔔 Ha bajado de precio', alertText(a), 'sc-' + a.key);
+    else await show(`🔔 ${fresh.length} avisos de precio`, fresh.slice(0, 3).map(alertText).join('\n') + '\n…', 'sc-resumen');
   } catch (e) {}
 }
 function alertCfgDlg() {
@@ -1061,7 +1127,7 @@ async function enableNotify() {
 }
 function allAlertsDlg() {
   const seen = new Set(seenOf());
-  openDlg(`<div class="hd"><h2>Bajadas de precio</h2>${X}</div><p class="mute" style="margin-top:0">Últimos ${ALERT_DAYS} días, en los supermercados que comparas.</p><div class="card">${priceAlerts().map(a => alertRow(a, !seen.has(a.key))).join('')}</div>`);
+  openDlg(`<div class="hd"><h2>Avisos de precio</h2>${X}</div><p class="mute" style="margin-top:0">Bajadas y ofertas de los últimos ${ALERT_DAYS} días y reduflación de los últimos ${SHRINK_DAYS}, en los supermercados que comparas.</p><div class="card">${priceAlerts().map(a => alertRow(a, !seen.has(a.key))).join('')}</div>`);
 }
 // Bloque de la ficha del producto: campanita y precio objetivo.
 function watchBlock(pid) {
@@ -1125,7 +1191,7 @@ function viewInicio() {
     const mv = m => `<button class="ghost item tleft" style="width:100%" data-act="openProd" data-pid="${esc(m.p.id)}"><span class="grow"><span class="name">${esc(m.p.name)}</span><br><span class="mute">${dot(m.sid)} ${esc(store(m.sid).name)} · ${eur(m.a)} → ${eur(m.b)} ${esc(m.lab)}</span></span><b class="num ${m.ch > 0 ? 'up' : 'down'}">${m.ch > 0 ? '▲' : '▼'} ${pctTxt(m.ch)}</b></button>`;
     h += `<section class="dsec" style="order:6"><h3>Precios de lo que compras</h3><div class="opt cols">${ups.length ? `<div class="card"><b>Han subido</b>${ups.map(mv).join('')}</div>` : ''}${downs.length ? `<div class="card"><b>Han bajado</b>${downs.map(mv).join('')}</div>` : ''}</div></section>`;
   }
-  return h + '</div>';
+  return h + shrinkBlock() + '</div>';
 }
 // Tooltip de los gráficos (ratón y toque).
 function dashTip(e) {
@@ -1236,7 +1302,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.7.0</p>`;
+    <p class="mute">SuperCompara · versión 0.7.1</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1260,6 +1326,7 @@ function applyPull(d) {
   S.products = d.products.map(p => ({...p, amount: +p.amount}));
   S.prices = d.prices.map(e => ({...e, price: +e.price, amount: +e.amount}));
   S.aliases = Object.fromEntries(d.aliases.map(a => [a.key, a.pid]));
+  S.shrinks = d.shrinks || [];
   S.links = (d.links || []).map(l => ({pid: l.pid, sid: l.sid, ext_id: l.ext_id, label: l.label || ''}));
   S.users = [{id, name: d.profile.name || 'Yo'}]; S.cur = id;
   S.lists = {[id]: d.list.map(i => ({pid: i.pid, qty: +i.qty, done: !!i.done}))};
@@ -1461,6 +1528,7 @@ document.addEventListener('click', e => {
   if (a === 'watch') { const on = !W()[pid]; setWatch(pid, on); toast(on ? 'Te avisaré cuando baje de precio' : 'Ya no vigilo este producto'); prodDetail(pid); return render(); }
   if (a === 'alertCfg') return alertCfgDlg();
   if (a === 'allAlerts') return allAlertsDlg();
+  if (a === 'allShrinks') return allShrinksDlg();
   if (a === 'notifyOn') return enableNotify();
   if (a === 'notifyOff') { ACFG().notify = false; save(); return alertCfgDlg(); }
   if (a === 'dashRange') { dashRange = b.dataset.r; return render(); }

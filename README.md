@@ -8,6 +8,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
 - **Precios por supermercado** con historial y **precio por unidad** (€/kg, €/L, €/ud).
 - **Productos genéricos**: "Leche entera 1 L" agrupa Hacendado, Consum, Milbona… para comparar marcas blancas.
 - **Avisos de bajada de precio**: de lo que tienes en la lista, de lo que compras y de lo que marcas con la campanita (con precio objetivo opcional); también ofertas nuevas y mínimos de 3 meses. Se ven en Inicio y pueden llegar como notificación al abrir la app.
+- **Reduflación**: detecta cuándo un producto trae menos cantidad por el mismo precio (en tu historial y en el catálogo de Mercadona, Consum y Dia) y calcula la subida escondida por kg, litro o unidad.
 - **Panel de inicio por persona**: gasto del periodo frente al anterior, gasto por mes, por tienda y por categoría, cuánto te habría costado en otra tienda, productos en los que más gastas y precios que suben o bajan.
 - **Lista optimizada por persona**: mejor tienda única, mejor combinación de 2 tiendas, mínimo absoluto y ahorro frente a tu súper habitual.
 - **Tickets**:
@@ -39,5 +40,5 @@ Sin `config.js` configurado, la app funciona en modo local (y la lectura con IA 
 
 ## Hoja de ruta
 - Más tiendas en los precios automáticos (Carrefour bloquea la lectura automática de su web; se probarán otras vías).
-- Fase 4: reduflación y sección de ofertas; notificaciones con la app cerrada (Web Push desde el servidor tras la sincronización nocturna).
+- Fase 4: sección de ofertas; notificaciones con la app cerrada (Web Push desde el servidor tras la sincronización nocturna).
 - Después: pagos de Premium (Stripe en la web; Google Play Billing en la app de Play) y publicación en Google Play (TWA).

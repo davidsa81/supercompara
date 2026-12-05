@@ -1150,6 +1150,64 @@ create policy &quot;propios&quot; on public.price_watches for all to authenticat
 <p class="note">En la app: <b>Inicio</b> muestra las bajadas de precio de los últimos 14 días, y en <b>Ajustes → Avisos de precio</b> eliges desde qué porcentaje avisar y activas las notificaciones del móvil.</p>
 </div></section>
 
+<section class="step"><div class="n">9</div><div>
+<h2>Reduflación</h2>
+<p>Hace que la sincronización nocturna apunte cada producto de Mercadona, Consum o Dia que pase a traer <b>menos cantidad</b> sin bajar el precio en proporción. La app lo muestra en <b>Inicio → Reduflación en los súper</b> y te avisa si es algo que compras. Los productos que ya tienes guardados se vigilan también sin este paso, con su historial de precios.</p>
+<ol><li><b>SQL Editor → New query</b>, pega esto y pulsa <b>Run</b> (después de <code>precios-automaticos.sql</code>).</li></ol>
+<details open><summary><span>reduflacion.sql</span></summary><pre id="c-sql4">-- SuperCompara · reduflación (menos cantidad por el mismo precio)
+-- Pégalo entero en Supabase → SQL Editor → New query → Run, DESPUÉS de precios-automaticos.sql. Se puede ejecutar más de una vez.
+-- Cada vez que la sincronización nocturna ve que un producto de Mercadona, Consum o Dia trae MENOS cantidad que antes,
+-- lo apunta aquí (con el precio de antes y el de ahora). La app lo usa para avisarte.
+
+create table if not exists public.store_changes (
+  id bigserial primary key,
+  sid text not null,
+  ext_id text not null,
+  name text not null default '',
+  brand text not null default '',
+  ean text not null default '',
+  unit text not null default 'ud',
+  old_amount numeric not null,
+  new_amount numeric not null,
+  old_price numeric not null,
+  new_price numeric not null,
+  changed_at timestamptz not null default now()
+);
+create index if not exists store_changes_at on public.store_changes (changed_at desc);
+create index if not exists store_changes_ext on public.store_changes (sid, ext_id);
+
+alter table public.store_changes enable row level security;
+revoke all on public.store_changes from anon;
+revoke insert, update, delete on public.store_changes from authenticated;
+grant select on public.store_changes to authenticated;
+grant all on public.store_changes to service_role;
+drop policy if exists &quot;leer&quot; on public.store_changes;
+create policy &quot;leer&quot; on public.store_changes for select to authenticated using (true);
+
+-- Apunta los cambios a menos cantidad (entre un 1 % y un 40 % menos, misma unidad) cuando el precio no baja en proporción.
+create or replace function public.track_shrink() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if old.amount &gt; 0 and new.amount &gt; 0 and old.unit = new.unit and old.price &gt; 0 and new.price &gt; 0
+     and new.amount &lt; old.amount * 0.99 and new.amount &gt;= old.amount * 0.6
+     and new.price / new.amount &gt; old.price / old.amount * 1.01 then
+    insert into public.store_changes (sid, ext_id, name, brand, ean, unit, old_amount, new_amount, old_price, new_price)
+    values (new.sid, new.ext_id, new.name, new.brand, new.ean, new.unit, old.amount, new.amount, old.price, new.price);
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists track_shrink on public.store_products;
+create trigger track_shrink before update of amount on public.store_products
+  for each row when (old.amount is distinct from new.amount) execute function public.track_shrink();
+
+-- Ver lo detectado:
+--   select changed_at::date, sid, name, old_amount, new_amount, unit, old_price, new_price from public.store_changes order by changed_at desc limit 50;
+</pre>
+<div class="copybar"><button data-copy="c-sql4">Copiar SQL</button><span class="ok" aria-live="polite"></span></div></details>
+<p class="note">Empieza a detectar a partir de la noche siguiente: solo ve los cambios de tamaño que ocurran desde que lo ejecutas.</p>
+</div></section>
+
 <section class="step"><div class="n">+</div><div>
 <h2>Después, cuando lo necesites</h2>
 <p><b>Hacer Premium a alguien</b> (hasta que haya pagos): <b>Table Editor → profiles</b> → en su fila cambia <code>plan</code> a <code>premium</code>. Opcional: <code>premium_until</code> con la fecha de fin.</p>

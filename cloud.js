@@ -45,7 +45,7 @@ window.SCCloud = (() => {
     await flush();
     const since = new Date(); since.setFullYear(since.getFullYear() - 1);
     const month = new Date(); month.setDate(1); month.setHours(0, 0, 0, 0);
-    const [products, prices, aliases, list, tickets, profile, usage, links, watches] = await Promise.all([
+    const [products, prices, aliases, list, tickets, profile, usage, links, watches, shrinks] = await Promise.all([
       all(() => c.from('products').select('id,name,brand,cat,amount,unit,ean,img,created_by').order('id')),
       all(() => c.from('prices').select('id,pid,sid,price,amount,unit,brand,ean,date,offer').gte('date', since.toISOString().slice(0, 10)).order('id')),
       all(() => c.from('aliases').select('key,pid').order('key')),
@@ -56,12 +56,15 @@ window.SCCloud = (() => {
       // Vínculos con las tiendas online (si aún no se ha ejecutado precios-automaticos.sql, se ignora).
       all(() => c.from('product_links').select('pid,sid,ext_id,label').order('pid').order('sid')).catch(() => []),
       // Productos vigilados (si aún no se ha ejecutado alertas.sql, null: se quedan solo en este dispositivo).
-      all(() => c.from('price_watches').select('pid,target').eq('user_id', user.id).order('pid')).catch(() => null)
+      all(() => c.from('price_watches').select('pid,target').eq('user_id', user.id).order('pid')).catch(() => null),
+      // Reduflación detectada en las tiendas online (si aún no se ha ejecutado reduflacion.sql, se ignora).
+      c.from('store_changes').select('id,sid,ext_id,name,brand,ean,unit,old_amount,new_amount,old_price,new_price,changed_at')
+        .gte('changed_at', since.toISOString()).order('changed_at', {ascending: false}).limit(500).then(r => r.data || [], () => [])
     ]);
     if (profile.error) throw profile.error;
     const p = profile.data || {};
     const premium = p.plan === 'premium' && (!p.premium_until || new Date(p.premium_until) > new Date());
-    return {products, prices, aliases, list, tickets, links, watches, profile: p,
+    return {products, prices, aliases, list, tickets, links, watches, shrinks, profile: p,
       scans: {used: usage.count || 0, limit: premium ? (C.premiumScans || 100) : (C.freeScans || 3), premium}};
   }
 
