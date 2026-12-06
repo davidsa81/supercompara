@@ -359,14 +359,20 @@ function viewLista() {
 /* ---------- Vista: Productos (cuadrícula con fotos) ---------- */
 function viewProductos() {
   const q = query.toLowerCase();
-  const list = S.products.filter(p => (!catFilter || p.cat === catFilter) && (!q || (p.name + ' ' + p.brand + ' ' + p.ean).toLowerCase().includes(q)));
+  // Sin tildes y en singular («pañales» encuentra «Pañal bebé»), como el buscador de las tiendas.
+  const fold = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const ws = q ? (CL.searchWords?.(query) || []) : [];
+  const qWords = ws.length ? ws : q ? [fold(q)] : [];
+  const list = S.products.filter(p => (!catFilter || p.cat === catFilter) && (!q || (t => qWords.every(w => t.includes(w)))(fold(p.name + ' ' + p.brand + ' ' + p.ean))));
   const used = CAT_NAMES.filter(c => S.products.some(p => p.cat === c));
   let h = sampleBanner() + `<h2>Productos</h2>
-    <div class="row" style="margin-bottom:10px"><input id="q" type="search" placeholder="Buscar por nombre, marca o código" value="${esc(query)}" class="grow" style="width:auto">
+    <div class="row" style="margin-bottom:10px"><input id="q" type="search" placeholder="Busca en tus productos y en las tiendas" value="${esc(query)}" class="grow" style="width:auto">
     <button data-act="scanFind">Escanear</button><button class="pri" data-act="newProd">Nuevo</button></div>
     ${online() ? `<div class="row" style="margin-bottom:10px"><button class="wide grow" data-act="storeFind">🔎 Buscar en Mercadona, Consum y Dia</button><button data-act="goTab" data-tab="ofertas">🏷️ Ofertas</button></div>` : ''}
     <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>`;
-  if (!list.length) return h + `<div class="empty">No hay productos${q||catFilter?' con ese filtro':''}. Pulsa <b>Nuevo</b> o escanea un código.</div>`;
+  const sb = prodStoreBlock();
+  if (!list.length) return h + (sb ? (q ? `<p class="mute">No tienes ningún producto con «${esc(query.trim())}»: mira en las tiendas.</p>` : '') + sb
+    : `<div class="empty">No hay productos${q||catFilter?' con ese filtro':''}. Pulsa <b>Nuevo</b> o escanea un código.</div>`);
   const groups = {}, drops = new Map(priceAlerts().filter(a => a.kind === 'drop').map(a => [a.p.id, a])), scut = ymd(new Date(Date.now() - 90 * 864e5)), shr = new Set(allShrinks().filter(x => x.pid && x.date >= scut).map(x => x.pid));
   list.forEach(p => (groups[p.cat] ||= []).push(p));
   for (const c of [...CAT_NAMES, ...Object.keys(groups).filter(c => !CATS[c])]) {
@@ -379,7 +385,32 @@ function viewProductos() {
         <button class="sm addl${inList ? ' in' : ''}" data-act="addList" data-pid="${esc(p.id)}">${inList ? 'En lista ✓' : '+ Lista'}</button></div>`;
     }).join('') + `</div>`;
   }
-  return h;
+  return h + sb;
+}
+/* Buscar en Productos también mira el catálogo de las tiendas (Mercadona, Consum, Dia…), no solo tus productos. */
+let pStore = {q: '', rows: [], busy: false, err: ''}, pStoreTimer = null;
+function prodStoreBlock() {
+  const q = query.trim();
+  if (q.length < 3 || !online() || !CL.searchStores) return '';
+  if (pStore.q !== q) { pStore = {q, rows: [], busy: true, err: ''}; clearTimeout(pStoreTimer); pStoreTimer = setTimeout(() => prodStoreSearch(q), 300); }
+  return `<h3>En las tiendas</h3><div id="prodStoreRes" class="card">${prodStoreInner()}</div>`;
+}
+const ownedRow = r => (S.links || []).find(l => l.sid === r.sid && l.ext_id === r.ext_id && prod(l.pid))?.pid || (validEan(r.ean) && findByEan(r.ean)?.id) || '';
+function prodStoreInner() {
+  if (pStore.busy) return '<p class="mute" style="margin:0">Buscando…</p>';
+  if (pStore.err) return `<p class="mute" style="margin:0">No se pudo buscar: ${esc(pStore.err)}</p>`;
+  const rows = pStore.rows.filter(r => store(r.sid).on !== false);
+  if (!rows.length) return '<p class="mute" style="margin:0">Nada en las tiendas con eso. Prueba con menos palabras o en singular.</p>';
+  return rows.slice(0, 40).map(r => { const i = pStore.rows.indexOf(r), own = ownedRow(r), inList = own && L().some(x => x.pid === own);
+    return `<div class="srow2">${srow(r, i).replace('data-act="pickStore"', own ? `data-act="openProd" data-pid="${esc(own)}"` : 'data-act="pickStoreP"').replace(' style="width:100%"', '')}
+      <button class="sm addl${inList ? ' in' : ''}" data-act="storeToList" data-i="${i}" aria-label="Añadir ${esc(r.name)} a la lista">${inList ? '✓' : '+ Lista'}</button></div>`; }).join('')
+    + (rows.length > 40 ? `<p class="mute" style="margin:6px 0 0">Hay más: escribe algo más concreto.</p>` : '');
+}
+async function prodStoreSearch(q) {
+  try { const r = await CL.searchStores(q); if (pStore.q !== q) return; pStore.rows = r; }
+  catch (e) { if (pStore.q !== q) return; pStore.err = e.message || String(e); }
+  pStore.busy = false;
+  const box = $('#prodStoreRes'); if (box) box.innerHTML = prodStoreInner();
 }
 
 function prodForm(p) {
@@ -553,7 +584,7 @@ function storeDlg(ctx) {
 }
 const sizeOf = r => `${String(r.amount).replace('.', ',')} ${r.unit === 'l' ? 'L' : r.unit}`;
 const srow = (r, i) => `<button class="ghost item tleft" style="width:100%" data-act="pickStore" data-i="${i}">
-  ${r.img ? `<img class="thumb" src="${esc(r.img)}" alt="" loading="lazy">` : `<span class="thumb ph">${catArt(r.cat, 44)}</span>`}
+  ${pimg({img: r.img, cat: r.cat, ean: r.ean}, 'thumb')}
   <span class="grow"><span class="name">${esc(r.name)}</span><div class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</div>
   ${r.offer ? `<span class="tag warn">${esc(r.offer)}</span>` : ''}</span>
   <span class="num">${rowPrice(r)}</span></button>`;
@@ -1624,7 +1655,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.3</p>`;
+    <p class="mute">SuperCompara · versión 0.9.4</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1992,6 +2023,13 @@ document.addEventListener('click', e => {
     S.products = S.products.filter(p => p.id !== pid); S.prices = S.prices.filter(x => x.pid !== pid);
     for (const k in S.lists) S.lists[k] = S.lists[k].filter(i => i.pid !== pid);
     sync.delProd(pid); save(); closeDlg(); toast('Producto borrado'); return render();
+  }
+  if (a === 'pickStoreP') { storeCtx = {}; storeRes = pStore.rows; return pickStore(pStore.rows[+b.dataset.i]); }
+  if (a === 'storeToList') {
+    const r = pStore.rows[+b.dataset.i]; if (!r) return;
+    const own = ownedRow(r);
+    if (own && L().some(x => x.pid === own)) return toast('Ya está en tu lista');
+    addFromStore(r, 1); toast('Añadido a la lista'); return;
   }
   if (a === 'histRange') { histRange = b.dataset.r; const sc = $('#dlg').scrollTop; prodDetail(pid); $('#dlg').scrollTop = sc; return; }
   if (a === 'reportPrice') return reportDlg(id, pid);
