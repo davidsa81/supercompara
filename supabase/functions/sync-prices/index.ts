@@ -106,6 +106,32 @@ export type Row = {
 };
 const stamp = () => new Date().toISOString();
 
+// Congelados en Consum: cualquier sección que diga congelados/helados (aunque sea la de ofertas) o una de las secciones
+// que en Consum solo tienen congelados.
+const CONSUM_FROZEN = /congelad|helad|tarrinas|polos de hielo|^conos$|base pasta|bloques,? tartas y nata|croquetas y empanadillas|menestras y ensaladillas|salteados y revueltos|churros y porras/;
+export const consumFrozen = (cats: string[]) => cats.some(c => CONSUM_FROZEN.test(norm(c)));
+// Secciones de Consum que las reglas generales no reconocen (solo se usan si no han encontrado categoría).
+// Lo que no es de súper (pilas, velas, menaje, pequeño electrodoméstico…) se queda en "Otros".
+const CONSUM_SECTIONS: [RegExp, string][] = [
+  [/puericultura|junior: talla/, "Bebé y mascotas"],
+  [/peine|eye liner|perfilador|mascara de pestanas|sombras|^ojos|preservativo|body|locion|manicura|pedicura|\bunas\b|femeninas|masculinas|estuches|corrector|polvos|colorete|iluminador|brochas|pincel|roll on|panuelos|espuma de afeitar|hojas afeitar|solares|protesic|panal adulto|braguita|espumas y mousses|acondicionador|hidratacion|^tratamiento|antiseptic|vendas|gasas|esparadrapo|botiquin|bandas protectoras|^cera$|jabon en pastillas|accesorios y complementos/, "Higiene"],
+  [/accesorios de bano|limpiador|limpiacristales|multiusos|guantes domesticos|escoba|recogedor|bayeta|gamuza|plumero|fregona|mopa|absorbe olores|antihumedad|antipolillas|aditivos para el lavado|prelavado|blanqueador|tender y planchar|planchado|anti hormigas|cucarach|voladores|amoniaco|bicarbonato|cubos y barrenos|aerosol spray|continuos y decorativos|electricos y automaticos|aromaticos|desinfectante/, "Limpieza"],
+  [/surimi|salazon|marinado|ahumado|foie|pate de ave|conejo|^paleta|carniceria|en lonchas|sardinas|caballa|melva|mejillones|atun y bonito/, "Carne y pescado"],
+  [/natillas|flanes|cuajada|bifidus|l.?casei|margarina|fundidos y porciones|brie|camembert|cremosos/, "Lácteos y huevos"],
+  [/tartas|pastelitos|bases y masas|hojaldre|panecillos|berlinas|roscon|napolitanas|sandwich|bocadillos|wafer|barquillos|desayuno y maria/, "Panadería"],
+  [/frutos rojos|citricos/, "Frutas y verduras"],
+  [/combinados|capsulas/, "Bebidas"],
+  [/macarrones|espaguetis|tallarines|noodles|mexicano|edulcorante|sazonador|pipas|semillas|asiatico|oriental|etnica|reposteria|membrillo|untables|paella|banderillas|encurtidos|avellanas|anacardos|guisantes|otros vegetales|otros cocidos|nutricion deportiva|complementos nutricionales|aditivos y complementos|pizzas|canelones|lasagna|preparados refrigerados|platos para llevar|otros elaborados/, "Despensa"],
+];
+export function consumSection(cats: string[]): string | null {
+  for (const c of cats) {
+    const n = norm(c);
+    if (/oferta|novedad|promocion|navidad|bazar/.test(n) && cats.length > 1) continue;
+    for (const [re, cat] of CONSUM_SECTIONS) if (re.test(n)) return cat;
+  }
+  return null;
+}
+
 // ---------- Mercadona ----------
 export function mercadonaRows(cat: any, topName: string): Row[] {
   const out: Row[] = [], now = stamp();
@@ -165,7 +191,7 @@ export function consumRows(page: any): Row[] {
       sid: "consum", ext_id: String(p.code ?? p.id), name, brand, ean: String(p.ean ?? ""),
       price: weighed ? r3(per || price) : price, ref_price: per > 0 ? r3(per / factor) : null, ref_unit: unit, amount, unit,
       img: String(pd.imageURL || (p.media ?? []).find((m: any) => m?.url)?.url || ""), url: String(pd.url ?? ""), offer: [...new Set(offers)].join(" · "),
-      cat: (c => c !== "Otros" ? c : guessCat(allCats.join(" ")))(guessCat(cats, name)), search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
+      cat: consumFrozen(allCats) ? "Congelados" : (c => c !== "Otros" ? c : consumSection(allCats) ?? guessCat(allCats.join(" ")))(guessCat(cats, name)), search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
     });
   }
   return out;
