@@ -77,6 +77,10 @@ Opcionales en Secrets: `SYNC_POSTAL_CODE` (por defecto 30510), `SYNC_STORES` (po
 ## 12. Probar más tiendas (opcional)
 **Edge Functions → Deploy a new function**, nombre `probar-tiendas`, pega [`functions/probar-tiendas/index.ts`](functions/probar-tiendas/index.ts), **Deploy** y desactiva **Verify JWT**. Ábrela en el navegador: dice si los catálogos de Alcampo, Eroski y El Corte Inglés se pueden leer respetando su `robots.txt`. Luego se puede borrar.
 
+## 13. Avisar de un precio erróneo
+**SQL Editor → New query**, pega [`avisos-precios.sql`](avisos-precios.sql) y **Run**. Añade el botón ⚠︎ junto a cada precio en la ficha del producto: el precio avisado deja de contar (para quien avisa al momento, para todos con 2 avisos). Para revisarlos en **Ajustes → Precios avisados**, hazte administrador:
+`update public.profiles set is_admin = true where id = (select id from auth.users where email = 'TU_EMAIL');`
+
 ## Hacer Premium a alguien (hasta que montemos los pagos)
 **Table Editor → profiles** → en la fila de la persona cambia `plan` a `premium`. Opcional: `premium_until` con la fecha de fin.
 

@@ -144,8 +144,17 @@ function unitPrice(e) { const [q,u] = base(e.amount, e.unit); return {v: e.price
 function refVal(p, e) { const [pq, pu] = base(p.amount, p.unit), up = unitPrice(e); return up.u === pu ? pq * up.v : e.price; }
 function latest(pid, sid) {
   let best = null;
-  for (const e of S.prices) if (e.pid === pid && e.sid === sid && (!best || e.date > best.date || (e.date === best.date && e.id > best.id))) best = e;
+  for (const e of S.prices) if (e.pid === pid && e.sid === sid && !HID.has(e.id) && (!best || e.date > best.date || (e.date === best.date && e.id > best.id))) best = e;
   return best;
+}
+/* ---------- Precios avisados como erróneos ----------
+   Un precio avisado deja de contar al comparar: para quien avisa, en el momento; para todos, con 2 avisos.
+   Mientras, la tienda usa su precio anterior (si lo hay). */
+let HID = new Set();
+const myReports = () => (S.reports || []).filter(r => r.status === 'open' && (!r.user_id || r.user_id === S.cur || r.user_id === CL.user?.id));
+function refreshHidden() {
+  HID = new Set([...myReports().map(r => r.price_id), ...Object.entries(S.reportCounts || {}).filter(([, n]) => n >= 2).map(([id]) => id)]);
+  alertMemo = null;
 }
 const daysOld = date => Math.round((new Date(today()) - new Date(date)) / 864e5);
 /* Coste de comprar qty "unidades de referencia" del producto en una tienda */
@@ -393,6 +402,108 @@ function prodForm(p) {
   </form>`;
 }
 
+const REPORT_WHY = ['No es el precio de la tienda', 'Es de otro producto o tamaño', 'La oferta ya ha terminado', 'Otro'];
+function reportDlg(id, pid) {
+  const e = S.prices.find(x => x.id === id), p = prod(pid); if (!e || !p) return;
+  openDlg(`<div class="hd"><h2>Avisar de un precio erróneo</h2>${X}</div>
+    <p class="mute" style="margin-top:0">${esc(p.name)} · ${dot(e.sid)} ${esc(store(e.sid).name)} · <b>${eur(e.price)}</b> · ${esc(fdate(e.date))}</p>
+    <form id="reportForm" data-id="${esc(id)}">
+      ${REPORT_WHY.map((w, i) => `<label class="radio"><input type="radio" name="why" value="${esc(w)}"${i === 0 ? ' checked' : ''}> ${esc(w)}</label>`).join('')}
+      <label for="repNote">Detalle (opcional)</label><input id="repNote" maxlength="120" placeholder="Por ejemplo: en tienda cuesta 1,25 €">
+      <p class="mute">Dejará de contar al comparar (para ti ya, y para todos si lo avisa otra persona). Se usa el precio anterior de esa tienda, si lo hay.</p>
+      <button class="pri" style="width:100%">Avisar</button></form>`);
+}
+// Ajustes → Precios avisados (solo administradores).
+function reportsAdmin() {
+  if (!S.isAdmin) return '';
+  const by = {};
+  (S.reports || []).filter(r => r.status === 'open').forEach(r => (by[r.price_id] ||= []).push(r));
+  const rows = Object.entries(by).map(([id, rs]) => ({id, rs, e: S.prices.find(x => x.id === id)})).filter(x => x.e);
+  return `<h3>Precios avisados${rows.length ? ` (${rows.length})` : ''}</h3><div class="card">${rows.length ? rows.map(({id, rs, e}) => `<div class="item"><span class="grow">
+      <span class="name">${esc(prod(e.pid)?.name || '?')}</span><br><span class="mute">${dot(e.sid)} ${esc(store(e.sid).name)} · <b>${eur(e.price)}</b> · ${esc(fdate(e.date))} · ${rs.length} aviso${rs.length === 1 ? '' : 's'}</span>
+      <br><span class="mute">${rs.map(r => esc(r.reason)).join(' · ')}</span></span>
+      <span class="row" style="gap:6px;flex-wrap:nowrap"><button class="sm" data-act="repOk" data-id="${esc(id)}">Es correcto</button><button class="sm" data-act="repDel" data-id="${esc(id)}">Borrar</button></span></div>`).join('')
+    : '<p class="mute" style="margin:0">No hay precios avisados.</p>'}</div>`;
+}
+/* ---------- Evolución del precio (ficha del producto) ----------
+   Una línea escalonada por tienda: el precio se mantiene hasta el siguiente cambio. Se compara en la misma unidad que la
+   tabla (€/kg, €/L, €/envase…). Cada tienda tiene siempre el mismo color (el de su posición fija, no su orden). */
+const HIST_RANGES = {'3m': ['3 meses', 3], '6m': ['6 meses', 6], '1a': ['1 año', 12], 'todo': ['Todo', 0]};
+let histRange = '6m';
+const SERIES_SLOT = {mercadona: 1, consum: 2, dia: 3, carrefour: 4, lidl: 5, aldi: 6, alcampo: 7, eroski: 8};
+const seriesVar = sid => SERIES_SLOT[sid] ? `var(--c${SERIES_SLOT[sid]})` : 'var(--cx)';
+function niceStep(span) {
+  const raw = span / 3, mag = 10 ** Math.floor(Math.log10(raw || 1));
+  return [1, 2, 2.5, 5, 10].map(k => k * mag).find(st => st >= raw) || 10 * mag;
+}
+function priceChart(p) {
+  const all = S.prices.filter(e => e.pid === p.id && !HID.has(e.id) && store(e.sid));
+  const per = {};
+  all.forEach(e => (per[e.sid] ||= []).push(e));
+  const sids = Object.keys(per).filter(sid => store(sid).on !== false || per[sid].length);
+  if (!all.length) return '';
+  const end = today(), months = HIST_RANGES[histRange][1];
+  const first = all.reduce((m, e) => e.date < m ? e.date : m, end);
+  const start = months ? (d => d > first ? d : first)(ymd(addMonths(new Date(), -months))) : first;
+  const series = sids.map(sid => {
+    const h = per[sid].slice().sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+    const byDay = new Map(); h.forEach(e => byDay.set(e.date, e));   // el último del día manda
+    const pts = [...byDay.values()].map(e => ({d: e.date, v: cmpPrice(p, e).v, e}));
+    const before = pts.filter(x => x.d < start).pop(), inside = pts.filter(x => x.d >= start);
+    const shown = before ? [{...before, d: start}, ...inside] : inside;
+    return {sid, pts: shown, changes: inside};
+  }).filter(x => x.pts.length);
+  const daySpan = Math.round((new Date(end) - new Date(start)) / 864e5);
+  const anyChange = series.some(x => x.pts.length > 1);
+  const lab = cmpPrice(p, all[0]).lab;
+  const head = `<h3>Evolución del precio</h3>`;
+  const chips = `<div class="chips" role="group" aria-label="Periodo">${Object.entries(HIST_RANGES).map(([k, [t]]) => `<button class="chip${k === histRange ? ' on' : ''}" data-act="histRange" data-pid="${esc(p.id)}" data-r="${k}" aria-pressed="${k === histRange}">${t}</button>`).join('')}</div>`;
+  if (daySpan < 2 || (!anyChange && daySpan < 7))
+    return `${head}<div class="card"><p class="mute" style="margin:0">Todavía no hay historial: se irá formando con cada precio nuevo (los de las tiendas online, cada noche).</p></div>`;
+  // Escalas
+  const W = 320, H = 170, L = 40, R = 52, T = 10, B = 22;
+  const vals = series.flatMap(x => x.pts.map(q => q.v));
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < hi * 0.04) { lo -= hi * 0.05; hi += hi * 0.05; }
+  const st = niceStep(hi - lo); lo = Math.max(0, Math.floor(lo / st) * st); hi = Math.ceil(hi / st) * st;
+  const t0 = new Date(start).getTime(), t1 = new Date(end).getTime();
+  const x = d => L + (W - L - R) * ((new Date(d).getTime() - t0) / Math.max(1, t1 - t0));
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo || 1));
+  const money = v => v.toFixed(hi < 10 ? 2 : hi < 100 ? 1 : 0).replace('.', ',');
+  let g = '';
+  for (let v = lo; v <= hi + st / 2; v += st) g += `<line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" class="gl"/><text x="${L - 5}" y="${(y(v) + 3).toFixed(1)}" class="ax" text-anchor="end">${money(v)}</text>`;
+  // Marcas del eje X: inicio, mitad y hoy
+  const mid = ymd(new Date((t0 + t1) / 2));
+  g += [start, mid, end].map((d, i) => `<text x="${x(d).toFixed(1)}" y="${H - 6}" class="ax" text-anchor="${['start', 'middle', 'end'][i]}">${esc(fdate(d).slice(0, 5))}</text>`).join('');
+  // Líneas escalonadas, puntos en cada cambio y valor final
+  const lines = series.map(sr => {
+    let d = '';
+    sr.pts.forEach((q, i) => { d += i ? `H${x(q.d).toFixed(1)}V${y(q.v).toFixed(1)}` : `M${x(q.d).toFixed(1)},${y(q.v).toFixed(1)}`; });
+    d += `H${x(end).toFixed(1)}`;
+    const dots = sr.changes.map(q => `<circle cx="${x(q.d).toFixed(1)}" cy="${y(q.v).toFixed(1)}" r="3.5" class="pt" style="fill:${seriesVar(sr.sid)}"/>`).join('');
+    return `<path d="${d}" class="ln" style="stroke:${seriesVar(sr.sid)}"/>${dots}`;
+  }).join('');
+  // Etiquetas al final de cada línea (si no se pisan; si se pisan, las cuentan la leyenda y el aviso al tocar)
+  const ends = series.map(sr => ({sid: sr.sid, v: sr.pts[sr.pts.length - 1].v})).sort((a, b) => y(a.v) - y(b.v));
+  let lastY = -99;
+  const labels = series.length <= 4 ? ends.map(en => { const yy = y(en.v); if (yy - lastY < 11) return ''; lastY = yy;
+    return `<text x="${W - R + 5}" y="${(yy + 3.5).toFixed(1)}" class="vl">${money(en.v)} €</text>`; }).join('') : '';
+  // Tramos para el aviso al tocar: entre cada fecha con algún cambio
+  const days = [...new Set([start, ...series.flatMap(sr => sr.changes.map(q => q.d)), end])].filter(d => d >= start).sort();
+  const valAt = (sr, d) => { let v = null; for (const q of sr.pts) if (q.d <= d) v = q.v; return v; };
+  const bands = days.slice(0, -1).map((d, i) => {
+    const nx = days[i + 1], x0 = x(d), x1 = x(nx);
+    const lines = series.map(sr => [sr.sid, valAt(sr, d)]).filter(r => r[1] != null).sort((a, b) => a[1] - b[1]);
+    const tip = `${fdate(d).slice(0, 5)}${nx !== d ? ' – ' + fdate(nx).slice(0, 5) : ''}` + lines.map(([sid, v]) => `\n${store(sid).name}: ${eur(v)}`).join('');
+    return `<g data-tip="${esc(tip)}"><rect x="${x0.toFixed(1)}" y="${T}" width="${Math.max(2, x1 - x0).toFixed(1)}" height="${H - T - B}" class="band"/></g>`;
+  }).join('');
+  const legend = `<p class="mute legend">${series.map(sr => `<span class="li"><span class="lk" style="background:${seriesVar(sr.sid)}"></span>${esc(store(sr.sid).name)}</span>`).join(' ')}</p>`;
+  const table = `<details><summary class="mute">Ver los datos</summary><table><thead><tr><th>Fecha</th><th>Tienda</th><th class="num">Precio</th><th class="num">${esc(lab)}</th></tr></thead><tbody>${
+    series.flatMap(sr => sr.changes.map(q => ({...q, sid: sr.sid}))).sort((a, b) => b.d.localeCompare(a.d)).map(q => `<tr><td>${esc(fdate(q.d))}</td><td>${esc(store(q.sid).name)}</td><td class="num">${eur(q.e.price)}</td><td class="num">${eur(q.v)}</td></tr>`).join('')}</tbody></table></details>`;
+  return `${head}<div class="card">${chips}
+    <svg viewBox="0 0 ${W} ${H}" class="chart hist" role="img" aria-label="Evolución del precio en ${esc(series.map(sr => store(sr.sid).name).join(', '))}, ${esc(lab)}, últimos ${esc(HIST_RANGES[histRange][0])}">${g}${bands}${lines}${labels}</svg>
+    <p class="mute" style="margin:2px 0 0;font-size:12px">${esc(lab)}</p>${legend}${table}</div>`;
+}
 function prodDetail(pid) {
   const p = prod(pid); if (!p) return closeDlg();
   const rows = S.stores.map(s => ({s, e: latest(pid, s.id)})).filter(r => r.e || r.s.on)
@@ -403,15 +514,17 @@ function prodDetail(pid) {
     <table><thead><tr><th>Tienda</th><th class="num">Precio</th><th class="num">${priceMode(p) === 'unit' ? 'Por ' + esc(canWord(p)) : esc(MODE_TXT[priceMode(p)][0].toUpperCase() + MODE_TXT[priceMode(p)].slice(1))}</th><th class="num">Fecha</th></tr></thead><tbody>
     ${rows.map((r,i) => `<tr class="${i===0&&r.e?'best':''}"><td>${dot(r.s.id)} ${esc(r.s.name)}${r.e&&r.e.brand?`<div class="mute">${esc(r.e.brand)} · ${esc(String(r.e.amount).replace('.',','))} ${esc(r.e.unit)}</div>`:''}${r.e&&r.e.offer?`<div><span class="tag warn">${esc(r.e.offer)}</span></div>`:''}</td>
       <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.e ? (c => eur(c.v) + '<br><span class="mute">' + c.lab + '</span>')(cmpPrice(p, r.e)) : ''}</td>
-      <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(fdate(r.e.date).slice(0,5))}</span>` : ''}</td></tr>`).join('')}
+      <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(fdate(r.e.date).slice(0,5))}</span><br><button class="sm ghost rep" data-act="reportPrice" data-id="${esc(r.e.id)}" data-pid="${esc(pid)}" aria-label="Avisar de que el precio de ${esc(r.s.name)} está mal" title="Avisar de un precio erróneo">⚠︎</button>` : ''}</td></tr>`).join('')}
     </tbody></table>
     ${priceMode(p) === 'kg' && p.unit === 'ud' ? `<p class="banner" style="margin:8px 0 0">Este producto está guardado por unidades. Para compararlo por kilo, pulsa <b>Editar</b> y pon cantidad 1 y unidad kg (los precios por pieza sin peso no se pueden pasar a €/kg).</p>` : ''}
     <p class="mute" style="margin:6px 0 0">${priceMode(p) === 'envase' ? `Precio por envase de ${esc(sizeTxt(p))} (si la tienda lo vende en otro tamaño, se calcula para este).` : priceMode(p) === 'unit' ? `Precio por ${esc(canWord(p))} de ${esc(sizeTxt(p))}, también en los packs.` : priceMode(p) === 'docena' ? 'Precio por docena, aunque se venda en otros tamaños.' : 'Precio por kilo.'}</p>
+    ${(hid => hid.length ? `<p class="mute" style="margin:6px 0 0">⚠︎ ${hid.length === 1 ? 'Un precio avisado no cuenta' : hid.length + ' precios avisados no cuentan'} al comparar. Puedes quitar el aviso en el historial.</p>` : '')(S.prices.filter(e => e.pid === pid && HID.has(e.id)))}
+    ${priceChart(p)}
     ${(sh => sh.length ? `<div class="banner" style="margin:10px 0 0"><b>📉 Reduflación</b>${sh.slice(0, 3).map(x => `<div>${dot(x.sid)} ${esc(store(x.sid).name)} (${esc(fdate(x.date))}): ${shrinkTxt(x)} · <b class="up">+${Math.round(x.hidden)} %</b> por ${x.unit === 'l' ? 'litro' : x.unit === 'kg' ? 'kilo' : 'unidad'}</div>`).join('')}</div>` : '')(shrinkOf(pid))}
     ${watchBlock(pid)}
     ${online() ? autoBlock(pid) : ''}
     <h3>Añadir precio</h3>${priceForm(pid, S.home)}
-    ${hist.length ? `<details style="margin-top:14px"><summary>Historial (${hist.length})</summary><table><tbody>${hist.map(e => `<tr><td>${esc(fdate(e.date))}</td><td>${esc(store(e.sid).name)}</td><td class="num">${eur(e.price)}</td><td class="num"><button class="sm ghost" data-act="delPrice" data-id="${esc(e.id)}" data-pid="${esc(pid)}" aria-label="Borrar precio">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}
+    ${hist.length ? `<details style="margin-top:14px"><summary>Historial (${hist.length})</summary><table><tbody>${hist.map(e => `<tr${HID.has(e.id) ? ' class="hid"' : ''}><td>${esc(fdate(e.date))}</td><td>${esc(store(e.sid).name)}${HID.has(e.id) ? ` <span class="tag warn">avisado</span>${myReports().some(r => r.price_id === e.id) ? ` <button class="sm ghost" data-act="unreport" data-id="${esc(e.id)}" data-pid="${esc(pid)}">Quitar aviso</button>` : ''}` : ''}</td><td class="num">${eur(e.price)}</td><td class="num"><button class="sm ghost" data-act="delPrice" data-id="${esc(e.id)}" data-pid="${esc(pid)}" aria-label="Borrar precio">✕</button></td></tr>`).join('')}</tbody></table></details>` : ''}
     <div class="row" style="margin-top:14px"><button class="pri grow" data-act="addList" data-pid="${esc(pid)}">${L().some(i=>i.pid===pid)?'Ya está en tu lista ✓':'Añadir a mi lista'}</button></div>`);
 }
 /* ---------- Precios automáticos (catálogo de las tiendas online, se actualiza cada noche) ---------- */
@@ -1502,6 +1615,7 @@ function viewAjustes() {
       ${S.cfg.key ? `<p class="mute" style="margin:4px 0 0">Proveedor: <b>${AI_NAME[aiKind(S.cfg.key)]}</b> · modelo que se usará: <b>${esc(aiModel(aiKind(S.cfg.key)))}</b></p>` : ''}
       <label for="model">Modelo (opcional)</label><input id="model" list="modelList" autocomplete="off" placeholder="Vacío = el recomendado" value="${esc(S.cfg.model || '')}">
       <datalist id="modelList">${['gpt-5-mini','gpt-5','gpt-4.1-mini','gpt-4o-mini','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5','gemini-2.5-flash','gemini-2.5-pro'].map(m => `<option value="${m}">`).join('')}</datalist></div>`}
+    ${reportsAdmin()}
     <h3>Avisos de precio</h3><div class="card"><div class="row"><span class="grow mute">Bajadas de precio, ofertas y precio objetivo de lo que compras${ACFG().notify ? ' · notificaciones activadas' : ''}.</span><button data-act="alertCfg">Ajustar avisos</button></div></div>
     <h3>Supermercados</h3><div class="card">${S.stores.map(s => `<div class="item">${dot(s.id)}<span class="grow">${esc(s.name)}</span>
       <label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" data-act="storeOn" data-sid="${esc(s.id)}" ${s.on?'checked':''} class="chk"> Comparar</label></div>`).join('')}
@@ -1510,7 +1624,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.2</p>`;
+    <p class="mute">SuperCompara · versión 0.9.3</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1546,6 +1660,16 @@ function applyPull(d) {
     if (d.watches.length || !Object.keys(local).length) S.watch[id] = Object.fromEntries(d.watches.map(w => [w.pid, {t: w.target != null ? +w.target : null}]));
     else Object.entries(local).forEach(([pid, w]) => prod(pid) && CL.put('price_watches', {user_id: id, pid, target: w.t ?? null}, 'user_id,pid'));
   }
+  if (Array.isArray(d.reports)) {
+    // Los avisos hechos sin conexión (o antes de ejecutar avisos-precios.sql) se suben ahora.
+    const up = new Set(d.reports.map(r => r.id));
+    (S.reports || []).filter(r => r.status === 'open' && !up.has(r.id) && S.prices.some(e => e.id === r.price_id))
+      .forEach(r => { CL.put('price_reports', {id: r.id, price_id: r.price_id, pid: r.pid, sid: r.sid, reason: r.reason, user_id: id}); d.reports.push({...r, user_id: id}); });
+    S.reports = d.reports;
+  }
+  S.reportCounts = Object.fromEntries((d.reportCounts || []).map(r => [r.price_id, +r.n]));
+  S.isAdmin = !!d.profile.is_admin;
+  refreshHidden();
   S.scans = d.scans; S.sample = false; S.syncedUid = id;
   lastPull = Date.now(); save();
 }
@@ -1585,6 +1709,7 @@ function accountDlg() {
     ${CL.pending() ? `<p class="mute">${CL.pending()} cambios pendientes de enviar (se envían al recuperar la conexión).</p>` : ''}`);
 }
 async function boot() {
+  refreshHidden();
   if (!CL.enabled) { repairWeighed(); notifyAlerts(); setTimeout(autoImages, 1500); return render(); }
   CL.onAuth((ev, u) => {
     if (ev === 'PASSWORD_RECOVERY') openDlg(`<div class="hd"><h2>Nueva contraseña</h2>${X}</div><form id="newPass"><input id="np" type="password" minlength="6" autocomplete="new-password" required><button class="pri" style="width:100%;margin-top:10px">Guardar</button></form>`);
@@ -1868,6 +1993,25 @@ document.addEventListener('click', e => {
     for (const k in S.lists) S.lists[k] = S.lists[k].filter(i => i.pid !== pid);
     sync.delProd(pid); save(); closeDlg(); toast('Producto borrado'); return render();
   }
+  if (a === 'histRange') { histRange = b.dataset.r; const sc = $('#dlg').scrollTop; prodDetail(pid); $('#dlg').scrollTop = sc; return; }
+  if (a === 'reportPrice') return reportDlg(id, pid);
+  if (a === 'unreport') {
+    const mine = myReports().filter(r => r.price_id === id);
+    S.reports = (S.reports || []).filter(r => !mine.includes(r));
+    if (online()) mine.forEach(r => CL.del('price_reports', {id: r.id}));
+    refreshHidden(); save(); toast('Aviso quitado: el precio vuelve a contar'); prodDetail(pid); return render();
+  }
+  if (a === 'repOk') {
+    // Administrador: el precio es correcto → se cierran todos sus avisos.
+    (S.reports || []).filter(r => r.price_id === id).forEach(r => { r.status = 'ok'; if (online()) CL.upd('price_reports', {status: 'ok'}, {id: r.id}); });
+    S.reports = S.reports.filter(r => r.status === 'open'); delete (S.reportCounts || {})[id];
+    refreshHidden(); save(); toast('Marcado como correcto'); return render();
+  }
+  if (a === 'repDel') {
+    S.prices = S.prices.filter(x => x.id !== id); sync.delPrice(id);
+    S.reports = (S.reports || []).filter(r => r.price_id !== id); delete (S.reportCounts || {})[id];
+    refreshHidden(); save(); toast('Precio borrado'); return render();
+  }
   if (a === 'delPrice') { S.prices = S.prices.filter(x => x.id !== id); sync.delPrice(id); save(); prodDetail(pid); return render(); }
   if (a === 'scanFind') return scan(code => handleEan(code, 'find'));
   if (a === 'storeFind') return storeDlg({});
@@ -1926,6 +2070,14 @@ document.addEventListener('submit', e => {
     return;
   }
   if (f.id === 'newPass') { CL.updatePassword($('#np').value).then(() => { closeDlg(); toast('Contraseña cambiada'); }, er => toast(er.message)); return; }
+  if (f.id === 'reportForm') {
+    const e = S.prices.find(x => x.id === f.dataset.id); if (!e) return closeDlg();
+    const reason = (f.querySelector('input[name=why]:checked')?.value || 'Otro') + (($('#repNote').value || '').trim() ? ': ' + $('#repNote').value.trim() : '');
+    const r = {id: uid(), price_id: e.id, pid: e.pid, sid: e.sid, reason: reason.slice(0, 200), status: 'open', user_id: online() ? CL.user.id : S.cur, created_at: new Date().toISOString()};
+    (S.reports ||= []).push(r);
+    if (online()) CL.put('price_reports', {id: r.id, price_id: r.price_id, pid: r.pid, sid: r.sid, reason: r.reason, user_id: r.user_id});
+    refreshHidden(); save(); toast('Gracias. Ese precio ya no cuenta al comparar'); prodDetail(e.pid); return render();
+  }
   if (f.id === 'addList') {
     const name = $('#addListName').value.trim(), qty = Math.max(1, +$('#addListQty').value || 1);
     if (!name) return;

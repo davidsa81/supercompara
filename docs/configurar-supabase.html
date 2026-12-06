@@ -1542,6 +1542,63 @@ ${t.pruebas.map((p: any) =&gt; `&lt;tr&gt;&lt;td&gt;${esc(p.prueba)}&lt;/td&gt;&
 <p class="note">Cuando me pases el resultado, puedes borrar la función (<b>Edge Functions</b> → la función → <b>Delete</b>).</p>
 </div></section>
 
+<section class="step"><div class="n">13</div><div>
+<h2>Avisar de un precio erróneo</h2>
+<p>En la ficha de cada producto, junto a cada precio, hay un botón <b>⚠︎</b> para avisar de que está mal. Ese precio deja de contar al comparar: para quien avisa, en el momento; para todos, cuando lo han avisado 2 personas. Como administrador ves los avisos en <b>Ajustes → Precios avisados</b> y puedes borrar el precio o marcarlo como correcto.</p>
+<ol><li><b>SQL Editor → New query</b>, pega esto y pulsa <b>Run</b> (después de <code>schema.sql</code>).</li>
+<li>Para ser administrador, en otra consulta ejecuta (con tu correo): <code>update public.profiles set is_admin = true where id = (select id from auth.users where email = 'TU_EMAIL');</code></li></ol>
+<details open><summary><span>avisos-precios.sql</span></summary><pre id="c-sql6">-- SuperCompara · avisar de un precio erróneo
+-- Pégalo entero en Supabase → SQL Editor → New query → Run, DESPUÉS de schema.sql. Se puede ejecutar más de una vez.
+-- Cualquiera puede avisar de que un precio está mal. Ese precio deja de contar al comparar:
+--   - para quien avisa, en el momento;
+--   - para todos, cuando lo han avisado 2 personas.
+-- Un administrador lo revisa en la app (Ajustes → Precios avisados): lo borra o lo marca como correcto.
+
+create table if not exists public.price_reports (
+  id text primary key,
+  price_id text not null references public.prices on delete cascade,
+  pid text not null references public.products on delete cascade,
+  sid text not null,
+  reason text not null default '' check (length(reason) &lt;= 200),
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  status text not null default 'open' check (status in ('open', 'ok')),
+  created_at timestamptz not null default now(),
+  unique (price_id, user_id)
+);
+create index if not exists price_reports_open on public.price_reports (price_id) where status = 'open';
+
+alter table public.price_reports enable row level security;
+revoke all on public.price_reports from anon;
+grant select, insert, delete on public.price_reports to authenticated;
+grant update (status) on public.price_reports to authenticated;
+grant all on public.price_reports to service_role;
+
+-- Cada uno ve y quita sus avisos; el administrador los ve todos y los resuelve.
+drop policy if exists &quot;ver&quot; on public.price_reports;
+create policy &quot;ver&quot; on public.price_reports for select to authenticated using (user_id = auth.uid() or public.is_admin());
+drop policy if exists &quot;avisar&quot; on public.price_reports;
+create policy &quot;avisar&quot; on public.price_reports for insert to authenticated with check (user_id = auth.uid() and status = 'open');
+drop policy if exists &quot;quitar&quot; on public.price_reports;
+create policy &quot;quitar&quot; on public.price_reports for delete to authenticated using (user_id = auth.uid() or public.is_admin());
+drop policy if exists &quot;resolver&quot; on public.price_reports;
+create policy &quot;resolver&quot; on public.price_reports for update to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- Cuántas personas han avisado de cada precio (sin decir quién), para ocultarlo a todos a partir de 2.
+create or replace function public.price_report_counts() returns table (price_id text, n int)
+language sql stable security definer set search_path = '' as $$
+  select r.price_id, count(*)::int from public.price_reports r
+  where r.status = 'open' and auth.uid() is not null
+  group by r.price_id
+$$;
+revoke all on function public.price_report_counts() from public, anon;
+grant execute on function public.price_report_counts() to authenticated;
+
+-- Para hacerte administrador (y ver los avisos en la app):
+--   update public.profiles set is_admin = true where id = (select id from auth.users where email = 'TU_EMAIL');
+</pre>
+<div class="copybar"><button data-copy="c-sql6">Copiar SQL</button><span class="ok" aria-live="polite"></span></div></details>
+</div></section>
+
 <section class="step"><div class="n">+</div><div>
 <h2>Después, cuando lo necesites</h2>
 <p><b>Hacer Premium a alguien</b> (hasta que haya pagos): <b>Table Editor → profiles</b> → en su fila cambia <code>plan</code> a <code>premium</code>. Opcional: <code>premium_until</code> con la fecha de fin.</p>

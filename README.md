@@ -6,6 +6,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
 - **Catálogo visual**: cuadrícula con fotos (Open Food Facts o foto propia) e ilustración por categoría si no hay foto.
 - **Código de barras**: cámara, foto o a mano; rellena nombre, marca, tamaño y foto desde Open Food Facts.
 - **Precios por supermercado** con historial y **precio por unidad** (€/kg, €/L, €/ud).
+- **Gráfico de evolución del precio** en cada tienda (3 meses, 6 meses, 1 año o todo) y botón **⚠︎ avisar de un precio erróneo** (deja de contar al comparar).
 - **Productos genéricos**: "Leche entera 1 L" agrupa Hacendado, Consum, Milbona… para comparar marcas blancas.
 - **Avisos de bajada de precio**: de lo que tienes en la lista, de lo que compras y de lo que marcas con la campanita (con precio objetivo opcional); también ofertas nuevas y mínimos de 3 meses. Se ven en Inicio y pueden llegar como notificación al abrir la app.
 - **Fotos automáticas**: cada producto toma su foto del catálogo de las tiendas (vinculado, código de barras o el más parecido por nombre) o de Open Food Facts, sin tener que añadirla a mano.
