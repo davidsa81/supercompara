@@ -368,7 +368,7 @@ function viewProductos() {
   let h = sampleBanner() + `<h2>Productos</h2>
     <div class="row" style="margin-bottom:10px"><input id="q" type="search" placeholder="Busca en tus productos y en las tiendas" value="${esc(query)}" class="grow" style="width:auto">
     <button data-act="scanFind">Escanear</button><button class="pri" data-act="newProd">Nuevo</button></div>
-    ${online() ? `<div class="row" style="margin-bottom:10px"><button class="wide grow" data-act="storeFind">🔎 Buscar en Mercadona, Consum y Dia</button><button data-act="goTab" data-tab="ofertas">🏷️ Ofertas</button></div>` : ''}
+    ${online() ? `<div class="row" style="margin-bottom:10px"><button class="wide grow" data-act="storeFind">🔎 Buscar en Mercadona, Consum, Dia y Lidl</button><button data-act="goTab" data-tab="ofertas">🏷️ Ofertas</button></div>` : ''}
     <div class="chips"><button class="chip btn${!catFilter?' on':''}" data-act="cat" data-c="">Todas</button>${used.map(c => `<button class="chip btn${catFilter===c?' on':''}" data-act="cat" data-c="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>`;
   const sb = prodStoreBlock();
   if (!list.length) return h + (sb ? (q ? `<p class="mute">No tienes ningún producto con «${esc(query.trim())}»: mira en las tiendas.</p>` : '') + sb
@@ -559,7 +559,7 @@ function prodDetail(pid) {
     <div class="row" style="margin-top:14px"><button class="pri grow" data-act="addList" data-pid="${esc(pid)}">${L().some(i=>i.pid===pid)?'Ya está en tu lista ✓':'Añadir a mi lista'}</button></div>`);
 }
 /* ---------- Precios automáticos (catálogo de las tiendas online, se actualiza cada noche) ---------- */
-const ONLINE_STORES = ['mercadona', 'consum', 'dia'];
+const ONLINE_STORES = ['mercadona', 'consum', 'dia', 'lidl'];   // Lidl: solo sus ofertas de la semana (no tiene más en su web)
 const linkOf = (pid, sid) => (S.links || []).find(l => l.pid === pid && l.sid === sid);
 const validEan = x => /^\d{8,14}$/.test(String(x || ''));
 function autoBlock(pid) {
@@ -575,7 +575,7 @@ function storeDlg(ctx) {
   storeCtx = ctx;
   const p = ctx.pid ? prod(ctx.pid) : null, l = ctx.pid ? linkOf(ctx.pid, ctx.sid) : null;
   openDlg(`<div class="hd"><h2>${ctx.pid ? `Vincular con ${esc(store(ctx.sid).name)}` : 'Buscar en los supermercados'}</h2>${X}</div>
-    ${ctx.pid ? '' : '<p class="mute" style="margin-top:0">Catálogo de Mercadona (precios de tu zona), Consum y Dia, actualizado cada noche. Elige un producto para añadirlo con su foto y su precio.</p>'}
+    ${ctx.pid ? '' : '<p class="mute" style="margin-top:0">Catálogo de Mercadona (precios de tu zona), Consum y Dia, y las ofertas de la semana de Lidl (precios de Murcia), actualizado cada noche. Elige un producto para añadirlo con su foto y su precio.</p>'}
     <input id="storeQ" type="search" placeholder="Leche entera, aceite de oliva…" value="${esc(p ? p.name : '')}" autocomplete="off">
     ${l ? `<p class="mute">Ahora: <b>${esc(l.label || 'vinculado')}</b> <button class="sm" data-act="unlinkStore" data-pid="${esc(ctx.pid)}" data-sid="${esc(ctx.sid)}">Quitar vínculo</button></p>` : ''}
     <div id="storeRes" class="card" style="margin-top:10px"></div>`);
@@ -1189,7 +1189,7 @@ function monthChart(mine) {
     <details><summary class="mute">Ver los datos</summary><table><thead><tr><th>Mes</th><th class="num">Tickets</th><th class="num">Gasto</th></tr></thead><tbody>${shown.map(m => `<tr><td>${esc(mLabel(m, true))}</td><td class="num">${tot[m].n}</td><td class="num">${eur(tot[m].v)}</td></tr>`).join('')}</tbody></table></details></div>`;
 }
 /* ---------- Ofertas de las tiendas online ----------
-   Las ofertas vigentes de Mercadona, Consum y Dia (las que trae la sincronización nocturna), con el descuento
+   Las ofertas vigentes de Mercadona, Consum, Dia y Lidl (las que trae la sincronización nocturna), con el descuento
    calculado y primero lo que tú compras. */
 let offTimer = null, offCache = null, offLoading = null, offErr = '';
 const OFF = {sid: '', cat: '', mine: false, q: '', sort: 'mine', limit: 48};
@@ -1257,7 +1257,7 @@ function offList() {
 }
 function viewOfertas() {
   let h = `<h2>Ofertas</h2>`;
-  if (!online()) return h + `<div class="empty">Las ofertas vienen de los precios automáticos de Mercadona, Consum y Dia: ${CL.enabled ? 'entra con tu cuenta para verlas.' : 'necesitan la app conectada a Supabase.'}</div>`;
+  if (!online()) return h + `<div class="empty">Las ofertas vienen de los precios automáticos de Mercadona, Consum, Dia y Lidl: ${CL.enabled ? 'entra con tu cuenta para verlas.' : 'necesitan la app conectada a Supabase.'}</div>`;
   needOffers();
   const sids = offCache ? [...new Set(offCache.rows.map(r => r.sid))].filter(s => store(s).on !== false) : [];
   const cats = offCache ? CAT_NAMES.filter(c => offCache.rows.some(r => r.cat === c)) : [];
@@ -1655,7 +1655,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.4</p>`;
+    <p class="mute">SuperCompara · versión 0.9.5</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -1868,7 +1868,7 @@ function addListPanel() {
   el.innerHTML = `<div class="card addres">
     ${mine.length ? `<div class="mute sm-h">Tus productos</div>${mine.map(p => `<button class="ghost item tleft" style="width:100%" data-act="addListPid" data-pid="${esc(p.id)}">${pimg(p)}<span class="grow"><span class="name">${esc(p.name)}</span><br><span class="mute">${esc([p.brand, sizeTxt(p)].filter(Boolean).join(' · '))}</span></span><span class="plus" aria-hidden="true">+</span></button>`).join('')}` : ''}
     ${online() && CL.searchStores ? `<div class="mute sm-h">En las tiendas</div>${shown.length ? shown.map(r => `<button class="ghost item tleft" style="width:100%" data-act="addListStore" data-i="${addRes.indexOf(r)}">${pimg({img: r.img, cat: r.cat, ean: r.ean}, 'thumb')}<span class="grow"><span class="name">${esc(r.name)}</span><br><span class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · <b>${eur(r.price)}</b></span></span><span class="plus" aria-hidden="true">+</span></button>`).join('')
-      : `<p class="mute" style="margin:6px 0">${addBusy || q.length < 3 ? (q.length < 3 ? 'Escribe un poco más…' : 'Buscando…') : 'Nada en Mercadona, Consum ni Dia.'}</p>`}` : ''}
+      : `<p class="mute" style="margin:6px 0">${addBusy || q.length < 3 ? (q.length < 3 ? 'Escribe un poco más…' : 'Buscando…') : 'Nada en Mercadona, Consum, Dia ni Lidl.'}</p>`}` : ''}
     <button class="ghost item tleft" style="width:100%" data-act="addListNew"><span class="thumb ph">${catArt(guessListCat(q))}</span><span class="grow">Añadir «<b>${esc(q)}</b>» como producto nuevo<br><span class="mute">Sin precios todavía: luego puedes vincularlo con las tiendas</span></span><span class="plus" aria-hidden="true">+</span></button>
   </div>`;
 }

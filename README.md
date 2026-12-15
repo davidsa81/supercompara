@@ -10,7 +10,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
 - **Productos genéricos**: "Leche entera 1 L" agrupa Hacendado, Consum, Milbona… para comparar marcas blancas.
 - **Avisos de bajada de precio**: de lo que tienes en la lista, de lo que compras y de lo que marcas con la campanita (con precio objetivo opcional); también ofertas nuevas y mínimos de 3 meses. Se ven en Inicio y pueden llegar como notificación al abrir la app.
 - **Fotos automáticas**: cada producto toma su foto del catálogo de las tiendas (vinculado, código de barras o el más parecido por nombre) o de Open Food Facts, sin tener que añadirla a mano.
-- **Ofertas**: todas las ofertas del día de Mercadona, Consum y Dia con el descuento calculado, filtros por tienda y categoría, y primero las de lo que compras (también en Inicio, «Ofertas para ti»).
+- **Ofertas**: todas las ofertas del día de Mercadona, Consum, Dia y Lidl con el descuento calculado, filtros por tienda y categoría, y primero las de lo que compras (también en Inicio, «Ofertas para ti»).
 - **Reduflación**: detecta cuándo un producto trae menos cantidad por el mismo precio (en tu historial y en el catálogo de Mercadona, Consum y Dia) y calcula la subida escondida por kg, litro o unidad.
 - **Panel de inicio por persona**: gasto del periodo frente al anterior, gasto por mes, por tienda y por categoría, cuánto te habría costado en otra tienda, productos en los que más gastas y precios que suben o bajan.
 - **Lista optimizada por persona**: mejor tienda única, mejor combinación de 2 tiendas, mínimo absoluto y ahorro frente a tu súper habitual.
@@ -21,7 +21,7 @@ App web instalable (PWA) para comparar precios entre supermercados españoles, o
   - Comparación "¿y en otros súper?" y gasto por mes.
 - **Cuentas (Supabase)**: cada persona con su cuenta, su lista y sus tickets; el catálogo y los precios se comparten entre todos. Funciona también sin conexión (los cambios se envían al volver la cobertura) y sin cuenta (solo en el dispositivo).
 - **Freemium**: la lectura de tickets con IA se hace en el servidor (la clave nunca está en la app), con un límite gratis al mes y más con Premium.
-- **Precios automáticos**: cada noche se leen los catálogos online de Mercadona (precios de tu código postal), Consum y Dia (unos 20.000 productos). Puedes buscar en ellos y añadir productos con foto y precio, o vincular tus productos para que su precio se actualice solo.
+- **Precios automáticos**: cada noche se leen los catálogos online de Mercadona (precios de tu código postal), Consum y Dia (unos 20.000 productos), y las ofertas de la semana de Lidl (su web no tiene más). Puedes buscar en ellos y añadir productos con foto y precio, o vincular tus productos para que su precio se actualice solo.
 - **"Estoy en el súper"**: escanear y apuntar precios rápido.
 - Funciona sin conexión; exportar e importar copia de seguridad (JSON).
 

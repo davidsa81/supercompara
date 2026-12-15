@@ -1,12 +1,14 @@
 // SuperCompara · función "sync-prices" (Supabase Edge Function)
-// Cada noche recorre las tiendas online de Mercadona (precios del almacén de tu código postal), Consum y Dia,
+// Cada noche recorre las tiendas online de Mercadona (precios del almacén de tu código postal), Consum y Dia, y las
+// ofertas de la semana de Lidl (su web no tiene el catálogo completo),
 // guarda su catálogo en "store_products" y pasa los precios a los productos de la app vinculados.
 // La lanza la base de datos (precios-automaticos.sql): avanza un trozo cada vez y se vuelve a lanzar hasta acabar.
 //
 // Al desplegarla: desactiva "Verify JWT" (la protege su propia clave secreta, guardada en la base de datos).
 // Secretos opcionales (Edge Functions → Secrets):
 //   SYNC_POSTAL_CODE   código postal para Mercadona (por defecto 30510)
-//   SYNC_STORES        tiendas a recorrer, separadas por comas (por defecto mercadona,consum,dia)
+//   SYNC_STORES        tiendas a recorrer, separadas por comas (por defecto mercadona,consum,dia,lidl)
+//   SYNC_LIDL_PROVINCE provincia para los precios de Lidl, que cambian por zonas (por defecto Murcia)
 //   SYNC_EAN_PER_DAY   fichas de Mercadona a consultar por noche para conocer su código de barras (por defecto 600)
 // Sin librerías externas: solo llamadas web (fetch).
 
@@ -59,7 +61,7 @@ const CAT_RULES: [RegExp, string][] = [
   [/congelad|helad/, "Congelados"],
   [/pan de hamburguesa|pan hot dog|pan de burger|tortillas? de trigo|\bwrap/, "Panadería"],
   [/zumo|nectar|smoothie/, "Bebidas"],
-  [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de/, "Despensa"],
+  [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de|\bcaldos?\b|pastillas de caldo/, "Despensa"],
   [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|banana|manzana|naranja|limon|uva\b|pera\b|melon|sandia|berenjena|calabac|calabaza|pimiento|pepino|\bajos?\b|puerro|brocoli|coliflor|\bcol\b|repollo|judia verde|esparrago|alcachofa|champi|espinaca|acelga|apio|rabano|nabo|boniato|fresa|kiwi|mango|pina\b|aguacate|melocoton|nectarina|ciruela|cereza|mandarina|pomelo|granada|caqui|higo|chirimoya|frambuesa|arandano/, "Frutas y verduras"],
   [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza|fuet|espetec|longaniza|salchichon|sobrasada|lomo|pavo|morcilla|butifarra|mortadela|cecina|picada|burger (de |mixta)|pelota de cocido|para cocido|gamba|langostino|calamar|sepia|dorada|lubina|bacalao/, "Carne y pescado"],
   [/leche|lacteo|yogur|queso|huevo|mantequilla|postre|nata|kefir|batido/, "Lácteos y huevos"],
@@ -225,6 +227,68 @@ export function diaRows(page: any): Row[] {
   return out;
 }
 
+// ---------- Lidl ----------
+// Lidl no vende comida por internet en España: su web solo enseña las ofertas de la semana (folletos, «Super Finde»,
+// frescos…), unos 100-150 productos. Se leen esas páginas, que su robots.txt permite, de una en una y con calma.
+// Cada producto trae precios por zonas: se usa la de la provincia elegida (SYNC_LIDL_PROVINCE, por defecto Murcia).
+export const LIDL_PAGES = [
+  "/c/store/ofertas-semanales/a10089449", "/c/store/super-finde/a10089450", "/c/store/tus-otras-marcas-de-siempre/a10089613",
+  "/c/ofertas-del-dia/s10090728", "/c/frescos-frutas-y-verduras/s10089404", "/c/frescos-carne/s10089402",
+  "/c/frescos-pescado/s10089403", "/c/panaderia/s10094507",
+];
+const unesc = (x: string) => x.replace(/&quot;/g, '"').replace(/&#0?39;|&#x27;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const ddmm = (iso: string) => { const d = new Date(iso); return isNaN(+d) ? "" : d.toLocaleDateString("es-ES", { day: "2-digit", month: "2-digit", timeZone: "Europe/Madrid" }); };
+// "500 g", "12x33 cl", "Aprox. 750 g", "3 Uds", "A granel" (precio por kilo), "Unidad" → [cantidad, unidad]
+export function lidlSize(pack: string, name: string): [number, string] {
+  const t = norm(pack);
+  // "A granel" es precio por kilo, salvo lo que se vende por piezas (la lechuga a 0,75 € es la pieza, no el kilo).
+  if (/granel/.test(t) && !/\d/.test(t)) return /lechuga|iceberg|romana|pepino|pina\b|coliflor|brocoli|repollo|\bcol\b|calabaza|sandia/.test(norm(name)) ? [1, "ud"] : [1, "kg"];
+  const s = sizeFromName(t) ?? (/\d/.test(t) ? null : sizeFromName(name));
+  if (s) return s;
+  const u = t.match(/(\d+)\s*(uds?|unidades|piezas)\b/);
+  return [u ? +u[1] : 1, "ud"];
+}
+export function lidlRows(html: string, province = "Murcia"): Row[] {
+  const out: Row[] = [], now = stamp(), want = norm(province);
+  for (const m of html.matchAll(/data-grid-data="([^"]*)"/g)) {
+    let j: any;
+    try { j = JSON.parse(unesc(m[1])); } catch { continue; }
+    if (!j?.regionsPrices || !Object.keys(j.regionsPrices).length) continue;   // sin precio en tienda: no es de alimentación
+    const reg = Object.values(j.regionsV2 ?? {}).find((r: any) => norm(String(r?.regionName ?? "")) === want) as any;
+    const rp = j.regionsPrices[reg?.regionPriceId ?? (Object.keys(j.regionsPrices).length === 1 ? Object.keys(j.regionsPrices)[0] : "")];
+    // Precio de hoy para todos; si solo hay precio con Lidl Plus (gratis), ese, avisándolo. Los de días futuros se cogerán ese día.
+    const cur = rp?.currentPrice ?? rp?.currentLidlPlusPrice?.price, plus = !rp?.currentPrice && !!rp?.currentLidlPlusPrice;
+    const price = num(cur?.price);
+    if (!(price > 0)) continue;
+    const name = String(j.fullTitle ?? j.title ?? "").replace(/\s+/g, " ").trim();
+    const brand = (name.match(/^((?:[A-ZÁÉÍÓÚÑÜ0-9'’&.\-]{2,}®?\s)+)(?=[A-ZÁÉÍÓÚÑ]?[a-záéíóúñü])/)?.[1] ?? "").replace(/®/g, "").trim();
+    const [amount, unit] = lidlSize(String(cur?.packaging?.text ?? ""), name);
+    const old = num(cur?.oldPrice ?? cur?.discount?.deletedPrice);
+    const until = cur?.endDate ? ddmm(cur.endDate) : "";
+    const offer = [plus ? "Con Lidl Plus" : "", old > price ? `Antes ${old.toFixed(2).replace(".", ",")} €` : "", until ? `hasta el ${until}` : "Oferta de la semana"]
+      .filter(Boolean).join(" · ");
+    const segs = String(j.keyfacts?.wonCategoryPrimary ?? "").split("/").slice(2).reverse();
+    out.push({
+      sid: "lidl", ext_id: String(j.productId ?? j.itemId), name, brand, ean: "",
+      price, ref_price: r3(price / amount), ref_unit: unit, amount, unit,
+      img: String(j.image ?? ""), url: j.canonicalPath ? "https://www.lidl.es" + j.canonicalPath : "", offer,
+      // Primero el nombre (Lidl a veces cataloga mal: el lomo embuchado en "cuidado corporal"); los congelados, por su sección.
+      cat: segs.some((x) => /congelad/.test(norm(x))) ? "Congelados" : guessCat(name, ...segs), search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
+    });
+  }
+  return out;
+}
+// Reglas "Disallow" del robots.txt de Lidl para todos los programas ("*"), para no pedir nunca lo que no permite.
+export function robotsDisallows(txt: string): RegExp[] {
+  const out: RegExp[] = []; let all = false;
+  for (const raw of txt.split(/\r?\n/)) {
+    const [k, ...v] = raw.replace(/#.*/, "").split(":"); const key = k.trim().toLowerCase(), val = v.join(":").trim();
+    if (key === "user-agent") all = val === "*";
+    else if (all && key === "disallow" && val) out.push(new RegExp("^" + val.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")));
+  }
+  return out;
+}
+
 // ---------- Supabase por su API web ----------
 function sb() {
   const url = env("SUPABASE_URL"), key = env("SUPABASE_SERVICE_ROLE_KEY");
@@ -331,6 +395,27 @@ async function runTask(task: string, st: State): Promise<string[]> {
     const total = Number(d.pagination?.total_pages ?? 0);
     return rows.length && page < total && page < 1000 ? [`dia:${page + 1}`] : [];
   }
+  if (store === "lidl" && kind === "init") {
+    // Páginas de ofertas de alimentación: las conocidas y las que enlaza la sección de alimentación (por si cambian).
+    const robots = await get("https://www.lidl.es/robots.txt", { headers: { Accept: "text/plain" } });
+    const deny = robots.ok ? robotsDisallows(await robots.text()) : (await robots.body?.cancel(), []);
+    const home = await get("https://www.lidl.es/c/alimentacion/s10068374", { headers: { Accept: "text/html" } });
+    const links = home.ok ? [...(await home.text()).matchAll(/href="(\/c\/(?:store\/[^"#?]+|frescos-[^"#?]+|panaderia\/[^"#?]+|ofertas-del-dia\/[^"#?]+))"/g)].map((m) => m[1]) : (await home.body?.cancel(), []);
+    const pages = [...new Set([...LIDL_PAGES, ...links])].filter((p) => !deny.some((re) => re.test(p))).slice(0, 25);
+    info.lidl = 0;
+    return pages.map((p) => `lidl:page:${p}`);
+  }
+  if (store === "lidl" && kind === "page") {
+    const path = task.slice("lidl:page:".length);
+    await sleep(1000);   // con calma: una página por segundo
+    const res = await get("https://www.lidl.es" + path, { headers: { Accept: "text/html" } });
+    if (res.status === 404 || res.status === 410) { await res.body?.cancel(); return []; }   // página de una campaña que ya acabó
+    if (!res.ok) { await res.body?.cancel(); throw new Error(`www.lidl.es respondió ${res.status}`); }
+    const rows = lidlRows(await res.text(), env("SYNC_LIDL_PROVINCE") || "Murcia");
+    await upsert(rows);
+    info.lidl = (info.lidl ?? 0) + rows.length;
+    return [];
+  }
   if (task === "apply") {
     info.apply = await rest("rpc/apply_store_prices", { method: "POST", body: "{}" });
     return [];
@@ -339,11 +424,12 @@ async function runTask(task: string, st: State): Promise<string[]> {
 }
 
 function newQueue() {
-  const stores = (env("SYNC_STORES") || "mercadona,consum,dia").split(",").map((s) => s.trim());
+  const stores = (env("SYNC_STORES") || "mercadona,consum,dia,lidl").split(",").map((s) => s.trim());
   const q: string[] = [];
   if (stores.includes("mercadona")) q.push("mc:init");
   if (stores.includes("consum")) q.push("cs:0");
   if (stores.includes("dia")) q.push("dia:1");
+  if (stores.includes("lidl")) q.push("lidl:init");
   if (stores.includes("mercadona")) q.push("mc:ean");
   q.push("apply");
   return q;
@@ -402,7 +488,7 @@ async function handle(req: Request): Promise<Response> {
   }
   if (!st.queue.length) st.finished_at = new Date().toISOString();
   await save({ locked_until: null });
-  console.log(`sync-prices: ${done} tareas, quedan ${st.queue.length}`, JSON.stringify({ m: st.info.mercadona, c: st.info.consum, d: st.info.dia }));
+  console.log(`sync-prices: ${done} tareas, quedan ${st.queue.length}`, JSON.stringify({ m: st.info.mercadona, c: st.info.consum, d: st.info.dia, l: st.info.lidl }));
 
   // Si queda trabajo, la base de datos vuelve a lanzar la función (sin esperar a que esta termine).
   if (st.queue.length) await rest("rpc/kick_sync", { method: "POST", body: "{}" }).catch((e) => console.error("kick_sync", e));
