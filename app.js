@@ -1145,6 +1145,45 @@ function dashAlt(ts) {
     return {s, paid, cost, n, diff: paid - cost};
   }).filter(r => r.n >= 3).sort((a, b) => b.diff - a.diff);
 }
+/* Comparación de la compra: lo que pagaste por cada producto frente a lo que costaría hoy en otra tienda.
+   Solo cuentan los productos con precio en las dos (igual que «Podrías ahorrar»). */
+let cmpSid = '';
+function cmpRows(ts, sid) {
+  const by = new Map(), miss = new Set();
+  for (const t of ts) if (t.sid !== sid) for (const l of t.lines) {
+    if (!prod(l.pid) || !(l.total > 0)) continue;
+    const q = +(l.q ?? l.qty) || 1, c = costAt(l.pid, q, sid);
+    if (c == null) { miss.add(l.pid); continue; }
+    const r = by.get(l.pid + '|' + t.sid) || by.set(l.pid + '|' + t.sid, {pid: l.pid, from: t.sid, q: 0, paid: 0, cost: 0, n: 0}).get(l.pid + '|' + t.sid);
+    r.q += q; r.paid += +l.total; r.cost += c; r.n++;
+  }
+  const rows = [...by.values()].map(r => ({...r, diff: r.paid - r.cost})).sort((a, b) => b.diff - a.diff);
+  return {rows, miss: [...miss].filter(pid => !rows.some(r => r.pid === pid))};
+}
+function compareDlg(sid) {
+  const P = dashPeriod(), cur = S.tickets.filter(t => t.uid === S.cur && t.date >= P.from && t.date <= P.to);
+  const alt = dashAlt(cur);
+  if (!alt.length) return toast('Aún no hay precios suficientes para comparar');
+  cmpSid = sid && alt.some(a => a.s.id === sid) ? sid : alt[0].s.id;
+  const A = alt.find(a => a.s.id === cmpSid), {rows, miss} = cmpRows(cur, cmpSid), S2 = store(cmpSid).name;
+  const paid = rows.reduce((a, r) => a + r.paid, 0), cost = rows.reduce((a, r) => a + r.cost, 0), diff = paid - cost;
+  const cheaper = rows.filter(r => r.diff > 0.005).length, dearer = rows.filter(r => r.diff < -0.005).length;
+  const qty = r => { const p = prod(r.pid), [pq, pu] = base(p.amount, p.unit); return pu === 'kg' && priceMode(p) === 'kg' ? fmtSize(r.q * pq, 'kg') : `${String(Math.round(r.q * 100) / 100).replace('.', ',')} ud`; };
+  openDlg(`<div class="hd"><h2>Tu compra en otra tienda</h2>${X}</div>
+    <p class="mute" style="margin-top:0">Lo que compraste ${dashRange === 'mes' ? 'este mes' : 'en los últimos ' + esc(DASH_RANGES[dashRange])} y lo que pagaste, frente a lo que te costaría hoy en la tienda que elijas.</p>
+    <div class="chips" role="group" aria-label="Comparar con">${alt.map(a => `<button class="chip${a.s.id === cmpSid ? ' on' : ''}" data-act="cmpSid" data-sid="${esc(a.s.id)}" aria-pressed="${a.s.id === cmpSid}">${dot(a.s.id)} ${esc(a.s.name)} <b class="${a.diff > 0 ? 'down' : 'up'}">${a.diff > 0 ? '−' : '+'}${eur(Math.abs(a.diff))}</b></button>`).join('')}</div>
+    <div class="kpis">
+      ${tile('Pagaste', eur(paid), `<span class="mute">${rows.length} producto${rows.length === 1 ? '' : 's'}</span>`)}
+      ${tile(`En ${esc(S2)}`, eur(cost), `<span class="${diff > 0 ? 'down' : 'up'}">${diff >= 0 ? 'Ahorrarías' : 'Pagarías'} ${eur(Math.abs(diff))}</span>`)}
+    </div>
+    <p class="mute">${cheaper} más barato${cheaper === 1 ? '' : 's'} en ${esc(S2)}, ${dearer} más caro${dearer === 1 ? '' : 's'}${rows.length - cheaper - dearer ? `, ${rows.length - cheaper - dearer} igual` : ''}.</p>
+    <div class="card" style="padding:0;overflow-x:auto"><table class="cmpt"><thead><tr><th>Producto</th><th class="num">Pagaste</th><th class="num">En ${esc(S2)}</th><th class="num">Diferencia</th></tr></thead><tbody>
+    ${rows.map(r => { const p = prod(r.pid); return `<tr data-act="openProd" data-pid="${esc(r.pid)}" class="clk"><td><span class="name">${esc(p.name)}</span><br><span class="mute">${dot(r.from)} ${esc(store(r.from).name)} · ${qty(r)}</span></td>
+      <td class="num">${eur(r.paid)}</td><td class="num">${eur(r.cost)}</td>
+      <td class="num"><b class="${r.diff > 0.005 ? 'down' : r.diff < -0.005 ? 'up' : 'mute'}">${Math.abs(r.diff) < 0.005 ? '=' : (r.diff > 0 ? '−' : '+') + eur(Math.abs(r.diff))}</b></td></tr>`; }).join('')}
+    </tbody><tfoot><tr><th>Total</th><th class="num">${eur(paid)}</th><th class="num">${eur(cost)}</th><th class="num"><b class="${diff > 0 ? 'down' : 'up'}">${diff > 0 ? '−' : '+'}${eur(Math.abs(diff))}</b></th></tr></tfoot></table></div>
+    <p class="mute" style="font-size:13px">«−» es lo que ahorrarías en ${esc(S2)}; «+», lo que te costaría de más. Se usa el último precio conocido de ${esc(S2)} para la misma cantidad.${miss.length ? ` No cuentan ${miss.length} producto${miss.length === 1 ? '' : 's'} sin precio en ${esc(S2)}: ${miss.slice(0, 6).map(pid => esc(prod(pid).name)).join(', ')}${miss.length > 6 ? '…' : ''}.` : ''}</p>`);
+}
 // Cambios de precio en tus tiendas: primer precio del periodo frente al último.
 function dashPriceMoves(st, from) {
   const out = [];
@@ -1532,7 +1571,8 @@ function viewInicio() {
   h += `<div class="kpis">
     ${tile('Has gastado', eur(st.total), ch == null ? `<span class="mute">sin datos de ${esc(P.prevTxt)}</span>` : `<span class="${ch > 0 ? 'up' : 'down'}">${ch > 0 ? '▲' : '▼'} ${pctTxt(ch)}</span> <span class="mute">frente a ${esc(P.prevTxt)}</span>`, 'wide')}
     ${tile('Tickets', st.n, st.n ? `<span class="mute">${eur(st.total / st.n)} de media</span>` : '')}
-    ${tile('Podrías ahorrar', save ? eur(save.diff) : '—', save ? `<span class="mute">comprando en ${esc(save.s.name)}</span>` : '<span class="mute">ya compras donde está más barato</span>')}
+    ${tile('Podrías ahorrar', save ? eur(save.diff) : '—', (save ? `<span class="mute">comprando en ${esc(save.s.name)}</span>` : '<span class="mute">ya compras donde está más barato</span>')
+      + (alt.length ? `<button class="sm" data-act="compare" data-sid="${esc(alt[0].s.id)}" style="margin-top:8px;width:100%">Ver la comparación</button>` : ''))}
   </div>`;
   const mc = monthChart(mine);
   if (!cur.length) return h + (mc ? `<section class="dsec">${mc}</section>` : '') + `<div class="empty">No hay tickets en este periodo. Prueba con un periodo más largo.</div>`;
@@ -1680,7 +1720,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.7</p>`;
+    <p class="mute">SuperCompara · versión 0.9.8</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -2035,6 +2075,7 @@ document.addEventListener('click', e => {
   if (a === 'offCat') { OFF.cat = b.dataset.v; OFF.limit = 48; return render(); }
   if (a === 'notifyOn') return enableNotify();
   if (a === 'notifyOff') { ACFG().notify = false; save(); return alertCfgDlg(); }
+  if (a === 'compare' || a === 'cmpSid') { const sc = $('#dlg').open ? $('#dlg').scrollTop : 0; compareDlg(b.dataset.sid); if (a === 'cmpSid') $('#dlg').scrollTop = sc; return; }
   if (a === 'dashRange') { dashRange = b.dataset.r; return render(); }
   if (a === 'goTab') { tab = b.dataset.tab; render(); return scrollTo(0, 0); }
   if (a === 'editProd') { afterSave = null; return openDlg(prodForm(prod(pid))); }
