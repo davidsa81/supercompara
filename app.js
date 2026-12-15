@@ -1314,7 +1314,7 @@ function offerCtx() {
 function offerCard(r, i) {
   const pid = (S.links || []).find(l => l.sid === r.sid && l.ext_id === r.ext_id)?.pid, p = pid && prod(pid), inList = p && L().some(x => x.pid === pid);
   return `<div class="pcard offc">${r.pct >= 1 ? `<span class="offpct">−${Math.round(r.pct)} %</span>` : ''}
-    <button class="ghost pbody" data-act="${p ? 'openProd' : 'offPick'}" data-pid="${esc(pid || '')}" data-i="${i}">
+    <button class="ghost pbody" data-act="${p ? 'openProd' : 'offDet'}" data-pid="${esc(pid || '')}" data-i="${i}">
       ${pimg({img: r.img || (validEan(r.ean) ? 'data:,' : ''), cat: r.cat, ean: r.ean}, 'pic')}
       <span class="name">${esc(r.name)}</span><span class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</span>
       <span class="tag warn" style="align-self:flex-start;white-space:normal">${esc(r.offer)}</span>
@@ -1324,6 +1324,56 @@ function offerCard(r, i) {
       : `<button class="sm addl" data-act="offPick" data-i="${i}">+ Añadir a mis productos</button>`}</div>`;
 }
 let offShown = [];
+/* Ficha de un producto de tienda que aún no es tuyo (una oferta, o un resultado de «En las tiendas»): sus datos y lo que
+   cuesta en las otras tiendas (el mismo por código de barras o, si no, el más parecido). «Editar» lo guarda en tus productos. */
+let offDet = {r: null, rows: [], seq: 0};
+function offerDetail(r) {
+  const seq = ++offDet.seq;
+  offDet = {r, rows: [r, ...(r.also || []).map(x => ({...x, how: 'ean'}))], seq, busy: online() && !!CL.storeMatches};
+  drawOfferDetail();
+  if (!offDet.busy) return;
+  CL.storeMatches(r).then(m => { if (offDet.seq !== seq) return; offDet.rows = offDet.rows.concat(m); offDet.busy = false; drawOfferDetail(); })
+    .catch(e => { if (offDet.seq !== seq) return; offDet.busy = false; offDet.err = e.message || String(e); drawOfferDetail(); });
+}
+// La mejor fila de cada tienda: el mismo código de barras; si no, misma marca y tamaño parecido; si no, la más barata parecida.
+function offPerStore(r, rows) {
+  const nb = x => mWords(norm(x.brand || '')).join(' '), [rq, ru] = base(r.amount, r.unit);
+  const near = x => { const [q, u] = base(x.amount, x.unit); return u === ru && q / rq > 0.7 && q / rq < 1.45; };
+  const score = x => x.how === 'ean' || x === r ? 9 : (nb(x) && nb(x) === nb(r) ? 4 : 0) + (near(x) ? 2 : 0) + (x.ref_unit === r.ref_unit ? 1 : 0);
+  const by = new Map();
+  for (const x of rows) {
+    if (x !== r && x.sid === r.sid && x.ext_id === r.ext_id) continue;
+    if (x.how === 'like' && r.ref_unit && x.ref_unit && x.ref_unit !== r.ref_unit) continue;
+    const cur = by.get(x.sid), sc = score(x);
+    if (!cur || sc > cur.sc || (sc === cur.sc && (x.ref_price ?? x.price) < (cur.x.ref_price ?? cur.x.price))) by.set(x.sid, {x, sc});
+  }
+  return by;
+}
+function drawOfferDetail() {
+  const r = offDet.r; if (!r) return;
+  const by = offPerStore(r, offDet.rows), ru = r.ref_unit || 'ud';
+  const rv = x => x.ref_unit === ru && x.ref_price ? x.ref_price : x.price;
+  const list = S.stores.filter(s => by.has(s.id) || s.on).map(s => ({s, m: by.get(s.id)}))
+    .sort((a, b) => (a.m ? rv(a.m.x) : 1e9) - (b.m ? rv(b.m.x) : 1e9));
+  offDet.list = list.map(l => l.m?.x || null);
+  const bestI = list.findIndex(l => l.m && l.m.sc >= 9);   // la más barata del mismo producto (no de uno parecido)
+  const kind = m => m.x === r ? '<span class="tag">Esta</span>' : m.sc >= 9 ? '' : m.sc >= 4 ? '<span class="tag">≈ Misma marca</span>' : '<span class="tag">≈ Parecido</span>';
+  const col = ru === 'kg' ? 'Por kg' : ru === 'l' ? 'Por litro' : 'Por unidad';
+  const anyLike = list.some(l => l.m && l.m.sc < 9);
+  openDlg(`<div class="hd"><h2>${esc(r.name)}</h2><button class="sm" data-act="offEdit">Editar</button>${X}</div>
+    <div class="row" style="margin-bottom:8px">${pimg({img: r.img, cat: r.cat, ean: r.ean}, 'pic big')}<p class="mute grow" style="margin:0">${esc([r.brand, sizeOf(r), r.cat, validEan(r.ean) ? r.ean : ''].filter(Boolean).join(' · '))}</p></div>
+    ${r.offer ? `<p style="margin:0 0 8px">${dot(r.sid)} <b>${esc(store(r.sid).name)}</b> <span class="tag warn" style="white-space:normal">${esc(r.offer)}</span></p>` : ''}
+    <table><thead><tr><th>Tienda</th><th class="num">Precio</th><th class="num">${col}</th></tr></thead><tbody>
+    ${list.map((l, i) => { const x = l.m?.x;
+      if (!x) return `<tr><td>${dot(l.s.id)} ${esc(l.s.name)}</td><td class="num">${offDet.busy && ONLINE_STORES.includes(l.s.id) ? '<span class="mute">…</span>' : '—'}</td><td></td></tr>`;
+      return `<tr class="${i === bestI ? 'best ' : ''}${x === r ? '' : 'clk'}"${x === r ? '' : ` data-act="offDetRow" data-i="${i}"`}><td>${dot(l.s.id)} ${esc(l.s.name)} ${kind(l.m)}
+        ${x === r ? '' : `<div class="mute">${esc(x.name)}${x.brand ? ' · ' + esc(x.brand) : ''} · ${esc(sizeOf(x))}</div>`}${x.offer && x !== r ? `<div><span class="tag warn" style="white-space:normal">${esc(x.offer)}</span></div>` : ''}</td>
+        <td class="num">${eur(x.price)}</td><td class="num">${x.ref_unit === ru && x.ref_price ? `${eur(x.ref_price)}<br><span class="mute">${unitLabel(ru)}</span>` : ''}</td></tr>`; }).join('')}
+    </tbody></table>
+    <p class="mute" style="margin:6px 0 0">${offDet.busy ? 'Buscando en las otras tiendas…' : offDet.err ? 'No se pudo buscar en las otras tiendas: ' + esc(offDet.err) : `Precios de las webs de las tiendas de esta semana.${anyLike ? ' «≈» es el más parecido que hay en esa tienda (otra marca o tamaño): pulsa para verlo.' : ''}`}</p>
+    <button class="pri" data-act="offEdit" style="width:100%;margin-top:12px">+ Añadir a mis productos</button>
+    ${r.url ? `<p style="margin:10px 0 0;text-align:center"><a href="${esc(r.url)}" target="_blank" rel="noopener">Ver en la web de ${esc(store(r.sid).name)}</a></p>` : ''}`);
+}
 // La misma oferta en varias tiendas (mismo código de barras, o misma marca, nombre y tamaño) va en una sola tarjeta:
 // la más barata, y debajo «También en Consum 3,99 €».
 function offKey(r) {
@@ -1763,7 +1813,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.10</p>`;
+    <p class="mute">SuperCompara · versión 0.9.11</p>`;
 }
 
 /* ---------- Cuenta ---------- */
@@ -2110,6 +2160,9 @@ document.addEventListener('click', e => {
   if (a === 'alertCfg') return alertCfgDlg();
   if (a === 'allAlerts') return allAlertsDlg();
   if (a === 'allShrinks') return allShrinksDlg();
+  if (a === 'offDet') { const r = offShown[+b.dataset.i]; if (r) offerDetail(r); return; }
+  if (a === 'offDetRow') { const r = offDet.list?.[+b.dataset.i]; if (r) offerDetail(r); return; }
+  if (a === 'offEdit') { if (offDet.r) { storeCtx = null; pickStore(offDet.r); } return; }
   if (a === 'offPick') { const r = offShown[+b.dataset.i]; if (r) { storeCtx = null; pickStore(r); } return; }
   if (a === 'offRetry') { offErr = ''; render(); return; }
   if (a === 'offMore') { OFF.limit += 48; $('#offList').innerHTML = offList(); return; }
@@ -2134,7 +2187,7 @@ document.addEventListener('click', e => {
     for (const k in S.lists) S.lists[k] = S.lists[k].filter(i => i.pid !== pid);
     sync.delProd(pid); save(); closeDlg(); toast('Producto borrado'); return render();
   }
-  if (a === 'pickStoreP') { storeCtx = {}; storeRes = pStore.rows; return pickStore(pStore.rows[+b.dataset.i]); }
+  if (a === 'pickStoreP') { const r = pStore.rows[+b.dataset.i]; if (r) offerDetail(r); return; }
   if (a === 'storeToList') {
     const r = pStore.rows[+b.dataset.i]; if (!r) return;
     const own = ownedRow(r);

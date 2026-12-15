@@ -185,6 +185,33 @@ window.SCCloud = (() => {
       .sort((a, b) => (sNorm(a.name).startsWith(first) ? 0 : 1) - (sNorm(b.name).startsWith(first) ? 0 : 1));
   }
 
+  // El mismo producto en las otras tiendas: por código de barras y, si no, el más parecido por nombre (misma marca y
+  // tamaño parecido primero). Devuelve las filas encontradas con how: 'ean' | 'brand' | 'like'.
+  async function storeMatches(r) {
+    const c = await client(), since = new Date(Date.now() - 4 * 864e5).toISOString();
+    const sel = 'sid,ext_id,name,brand,ean,price,ref_price,ref_unit,amount,unit,img,url,offer,cat';
+    const fix = rows => rows.map(x => ({...x, price: +x.price, amount: +x.amount, ref_price: x.ref_price == null ? null : +x.ref_price}));
+    const out = [];
+    const ean = String(r.ean || '');
+    if (/^\d{8,14}$/.test(ean)) {
+      const e0 = ean.replace(/^0+/, ''), eans = [...new Set([ean, e0, e0.padStart(13, '0'), e0.padStart(14, '0')])];
+      const {data, error} = await c.from('store_products').select(sel).in('ean', eans).gte('seen_at', since).limit(40);
+      if (error) throw error;
+      out.push(...fix(data).map(x => ({...x, how: 'ean'})));
+    }
+    const bw = new Set(searchWords(r.brand || '')), words = searchWords(r.name).filter(w => !bw.has(w) && !/\d/.test(w));
+    const seen = new Set(out.map(x => x.sid).concat(r.sid));
+    for (const n of [...new Set([Math.min(words.length, 4), Math.min(words.length, 2)])].filter(n => n > 0)) {
+      let qb = c.from('store_products').select(sel).gte('seen_at', since);
+      for (const w of words.slice(0, n)) qb = qb.ilike('search', `%${w}%`);
+      const {data, error} = await qb.order('ref_price', {ascending: true, nullsFirst: false}).limit(120);
+      if (error) throw error;
+      out.push(...fix(data).filter(x => !seen.has(x.sid) || !out.some(o => o.sid === x.sid && o.how === 'ean')).map(x => ({...x, how: 'like'})));
+      if (new Set(out.map(x => x.sid)).size >= 3) break;
+    }
+    return betterImgs(out);
+  }
+
   async function scanTicket(files) {
     const c = await client();
     const t0 = Date.now();
@@ -224,6 +251,6 @@ window.SCCloud = (() => {
     return data;
   }
 
-  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, searchWords, storeOffers, fillImages, productImgs, setImage, imgSrc, imgsByEan,
+  return {enabled, session, signIn, signUp, signOut, resetPassword, updatePassword, onAuth, pull, put, del, upd, flush, pending, uploadImage, scanTicket, searchStores, storeMatches, searchWords, storeOffers, fillImages, productImgs, setImage, imgSrc, imgsByEan,
     get user() { return user; }};
 })();
