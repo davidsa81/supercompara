@@ -6,6 +6,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const today = () => ymd(new Date());
+// «4,00 €/L»: el importe con la unidad, sin repetir el «€».
+const eurU = (n, lab) => n == null || isNaN(n) ? '—' : `<span class="nw">${n.toLocaleString('es-ES', {minimumFractionDigits: 2, maximumFractionDigits: 2})} ${lab}</span>`;
 const eur = n => n == null || isNaN(n) ? '—' : n.toLocaleString('es-ES', {style:'currency', currency:'EUR'});
 const num = s => +String(s ?? '').replace(',', '.');
 const fdate = d => d ? d.split('-').reverse().join('/') : '';
@@ -586,7 +588,7 @@ function prodDetail(pid) {
     <div class="row" style="margin-bottom:8px">${pimg(p, 'pic big')}<p class="mute grow" style="margin:0">${esc([p.brand, sizeTxt(p), p.cat, p.ean].filter(Boolean).join(' · '))}</p></div>
     <table><thead><tr><th>Tienda</th><th class="num">Precio</th><th class="num">${priceMode(p) === 'unit' ? 'Por ' + esc(canWord(p)) : esc(MODE_TXT[priceMode(p)][0].toUpperCase() + MODE_TXT[priceMode(p)].slice(1))}</th><th class="num">Fecha</th></tr></thead><tbody>
     ${rows.map((r,i) => `<tr class="${i===0&&r.e?'best':''}"><td>${dot(r.s.id)} ${esc(r.s.name)}${r.e&&r.e.brand?`<div class="mute">${esc(r.e.brand)} · ${esc(String(r.e.amount).replace('.',','))} ${esc(r.e.unit)}</div>`:''}${r.e&&r.e.offer?`<div><span class="tag warn">${esc(r.e.offer)}</span></div>`:''}</td>
-      <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.e ? (c => `<span class="nw">${eur(c.v)} <small class="mute">${c.lab}</small></span>`)(cmpPrice(p, r.e)) : ''}</td>
+      <td class="num">${r.e ? eur(r.e.price) : '—'}</td><td class="num">${r.e ? (c => eurU(c.v, c.lab))(cmpPrice(p, r.e)) : ''}</td>
       <td class="num">${r.e ? `<span class="${daysOld(r.e.date) > STALE_DAYS ? 'tag warn' : 'mute'}">${esc(fdate(r.e.date).slice(0,5))}</span><br><button class="sm ghost rep" data-act="reportPrice" data-id="${esc(r.e.id)}" data-pid="${esc(pid)}" aria-label="Avisar de que el precio de ${esc(r.s.name)} está mal" title="Avisar de un precio erróneo">⚠︎</button>` : ''}</td></tr>`).join('')}
     </tbody></table>
     ${priceMode(p) === 'kg' && p.unit === 'ud' ? `<p class="banner" style="margin:8px 0 0">Este producto está guardado por unidades. Para compararlo por kilo, pulsa <b>Editar</b> y pon cantidad 1 y unidad kg (los precios por pieza sin peso no se pueden pasar a €/kg).</p>` : ''}
@@ -1368,7 +1370,7 @@ function drawOfferDetail() {
       if (!x) return `<tr><td>${dot(l.s.id)} ${esc(l.s.name)}</td><td class="num">${offDet.busy && ONLINE_STORES.includes(l.s.id) ? '<span class="mute">…</span>' : '—'}</td><td></td></tr>`;
       return `<tr class="${i === bestI ? 'best ' : ''}${x === r ? '' : 'clk'}"${x === r ? '' : ` data-act="offDetRow" data-i="${i}"`}><td>${dot(l.s.id)} ${esc(l.s.name)} ${kind(l.m)}
         ${x === r ? '' : `<div class="mute">${esc(x.name)}${x.brand ? ' · ' + esc(x.brand) : ''} · ${esc(sizeOf(x))}</div>`}${x.offer && x !== r ? `<div><span class="tag warn" style="white-space:normal">${esc(x.offer)}</span></div>` : ''}</td>
-        <td class="num">${eur(x.price)}</td><td class="num">${x.ref_unit === ru && x.ref_price ? `<span class="nw">${eur(x.ref_price)} <small class="mute">${unitLabel(ru)}</small></span>` : ''}</td></tr>`; }).join('')}
+        <td class="num">${eur(x.price)}</td><td class="num">${x.ref_unit === ru && x.ref_price ? eurU(x.ref_price, unitLabel(ru)) : ''}</td></tr>`; }).join('')}
     </tbody></table>
     <p class="mute" style="margin:6px 0 0">${offDet.busy ? 'Buscando en las otras tiendas…' : offDet.err ? 'No se pudo buscar en las otras tiendas: ' + esc(offDet.err) : `Precios de las webs de las tiendas de esta semana.${anyLike ? ' «≈» es el más parecido que hay en esa tienda (otra marca o tamaño): pulsa para verlo.' : ''}`}</p>
     <button class="pri" data-act="offEdit" style="width:100%;margin-top:12px">+ Añadir a mis productos</button>
@@ -1813,7 +1815,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.12</p>`;
+    <p class="mute">SuperCompara · versión 0.9.13</p>`;
 }
 
 /* ---------- Cuenta ---------- */
