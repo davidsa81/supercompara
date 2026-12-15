@@ -576,8 +576,8 @@ async function withAnthropic(ai: AI, files: File64[]): Promise&lt;Result&gt; {
 </div></section>
 
 <section class="step"><div class="n">7</div><div>
-<h2>Precios automáticos (Mercadona, Consum, Dia y Lidl)</h2>
-<p>Cada noche el servidor recorre las tiendas online de <b>Mercadona</b> (con los precios de tu código postal), <b>Consum</b> y <b>Dia</b>, y las <b>ofertas de la semana de Lidl</b> (su web no tiene más: Lidl no vende comida por internet; precios de la provincia de Murcia, se cambia con el secreto <code>SYNC_LIDL_PROVINCE</code>). Los precios de los productos que vincules se actualizan solos. Carrefour no deja leer su web de forma automática, así que queda fuera por ahora.</p>
+<h2>Precios automáticos (Mercadona, Consum, Dia, Lidl y Aldi)</h2>
+<p>Cada noche el servidor recorre las tiendas online de <b>Mercadona</b> (con los precios de tu código postal), <b>Consum</b> y <b>Dia</b>, y las <b>ofertas de la semana de Lidl y Aldi</b> (sus webs no ponen precio al resto: no venden comida por internet; Lidl con precios de la provincia de Murcia, se cambia con el secreto <code>SYNC_LIDL_PROVINCE</code>; Aldi, de la península). Los precios de los productos que vincules se actualizan solos. Carrefour no deja leer su web de forma automática, así que queda fuera por ahora.</p>
 <ol><li><b>Edge Functions</b> → <b>Deploy a new function</b> → <b>Via Editor</b>. Nombre: <code>sync-prices</code> (exactamente así). Pega el código de aquí abajo y pulsa <b>Deploy function</b>.</li>
 <li>Dentro de la función <code>sync-prices</code>, en sus ajustes (<b>Details</b>), <b>desactiva "Verify JWT"</b> (o "Enforce JWT verification") y guarda. La llama la base de datos con su propia clave secreta.</li>
 <li><b>SQL Editor</b> → <b>New query</b> → pega el SQL de aquí abajo → <b>Run</b>. Crea las tablas y programa la tarea de cada noche (ya lleva puesta la dirección de tu proyecto).</li>
@@ -585,14 +585,14 @@ async function withAnthropic(ai: AI, files: File64[]): Promise&lt;Result&gt; {
 <li>Comprueba cómo va con la consulta "Ver cómo va": cuando <code>finished_at</code> tenga fecha y <code>pendiente</code> sea 0, ya está.</li></ol>
 <details><summary><span>index.ts de sync-prices (código de la función)</span></summary><pre id="c-fn2">// SuperCompara · función &quot;sync-prices&quot; (Supabase Edge Function)
 // Cada noche recorre las tiendas online de Mercadona (precios del almacén de tu código postal), Consum y Dia, y las
-// ofertas de la semana de Lidl (su web no tiene el catálogo completo),
+// ofertas de la semana de Lidl y Aldi (sus webs no tienen el catálogo completo con precios),
 // guarda su catálogo en &quot;store_products&quot; y pasa los precios a los productos de la app vinculados.
 // La lanza la base de datos (precios-automaticos.sql): avanza un trozo cada vez y se vuelve a lanzar hasta acabar.
 //
 // Al desplegarla: desactiva &quot;Verify JWT&quot; (la protege su propia clave secreta, guardada en la base de datos).
 // Secretos opcionales (Edge Functions → Secrets):
 //   SYNC_POSTAL_CODE   código postal para Mercadona (por defecto 30510)
-//   SYNC_STORES        tiendas a recorrer, separadas por comas (por defecto mercadona,consum,dia,lidl)
+//   SYNC_STORES        tiendas a recorrer, separadas por comas (por defecto mercadona,consum,dia,lidl,aldi)
 //   SYNC_LIDL_PROVINCE provincia para los precios de Lidl, que cambian por zonas (por defecto Murcia)
 //   SYNC_EAN_PER_DAY   fichas de Mercadona a consultar por noche para conocer su código de barras (por defecto 600)
 // Sin librerías externas: solo llamadas web (fetch).
@@ -645,7 +645,7 @@ const CAT_RULES: [RegExp, string][] = [
   [/limpieza|hogar|detergente|suavizante|lejia|friegasuelos|papel higienico|papel de cocina|servilleta|droguer|lavavajillas|insecticida|bolsas de basura|estropajo|antical|limpion|ambientador|quitamanchas/, &quot;Limpieza&quot;],
   [/congelad|helad/, &quot;Congelados&quot;],
   [/pan de hamburguesa|pan hot dog|pan de burger|tortillas? de trigo|\bwrap/, &quot;Panadería&quot;],
-  [/zumo|nectar|smoothie/, &quot;Bebidas&quot;],
+  [/zumo|nectar|smoothie|sidra/, &quot;Bebidas&quot;],
   [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de|\bcaldos?\b|pastillas de caldo/, &quot;Despensa&quot;],
   [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|banana|manzana|naranja|limon|uva\b|pera\b|melon|sandia|berenjena|calabac|calabaza|pimiento|pepino|\bajos?\b|puerro|brocoli|coliflor|\bcol\b|repollo|judia verde|esparrago|alcachofa|champi|espinaca|acelga|apio|rabano|nabo|boniato|fresa|kiwi|mango|pina\b|aguacate|melocoton|nectarina|ciruela|cereza|mandarina|pomelo|granada|caqui|higo|chirimoya|frambuesa|arandano/, &quot;Frutas y verduras&quot;],
   [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza|fuet|espetec|longaniza|salchichon|sobrasada|lomo|pavo|morcilla|butifarra|mortadela|cecina|picada|burger (de |mixta)|pelota de cocido|para cocido|gamba|langostino|calamar|sepia|dorada|lubina|bacalao/, &quot;Carne y pescado&quot;],
@@ -874,6 +874,73 @@ export function robotsDisallows(txt: string): RegExp[] {
   return out;
 }
 
+// ---------- Aldi ----------
+// Aldi tampoco vende por internet: en su web solo pone precio a las ofertas (el resto del surtido sale sin precio).
+// Se lee su página de ofertas (permitida en su robots.txt) y se cogen solo las secciones de comida y droguería
+// («Ofertas en fruta y verdura», «… carne y pescado», «… despensa y refrigerados», «Ofertas extra de fin de semana»…),
+// no las de bazar (moda, hogar, menaje). Precios de la península.
+const ALDI_SECTION: [RegExp, string][] = [
+  [/fruta|verdura/, &quot;Frutas y verduras&quot;], [/carne|pescado/, &quot;Carne y pescado&quot;], [/\bpan\b|bolleria/, &quot;Panadería&quot;],
+  [/limpieza|cuidado personal/, &quot;Limpieza&quot;], [/despensa|refrigerad/, &quot;Despensa&quot;],
+];
+const MESES = [&quot;enero&quot;, &quot;febrero&quot;, &quot;marzo&quot;, &quot;abril&quot;, &quot;mayo&quot;, &quot;junio&quot;, &quot;julio&quot;, &quot;agosto&quot;, &quot;septiembre&quot;, &quot;octubre&quot;, &quot;noviembre&quot;, &quot;diciembre&quot;];
+const tagText = (tile: string, id: string, tag = &quot;span&quot;) =&gt;
+  unesc((tile.match(new RegExp(`data-testid=&quot;${id}&quot;[^&gt;]*&gt;([\\s\\S]*?)&lt;/${tag}&gt;`))?.[1] ?? &quot;&quot;).replace(/&lt;!-- --&gt;/g, &quot;&quot;).replace(/&lt;[^&gt;]+&gt;/g, &quot;&quot;)).replace(/\s+/g, &quot; &quot;).trim();
+export function aldiRows(html: string, today = new Date().toLocaleDateString(&quot;sv-SE&quot;, { timeZone: &quot;Europe/Madrid&quot; })): Row[] {
+  const out: Row[] = [], now = stamp();
+  // Encabezados (fechas &quot;Desde el 14 de diciembre de 2026&quot; y secciones) y fichas, en el orden de la página.
+  const marks = [
+    ...[...html.matchAll(/&lt;h[1-3][^&gt;]*&gt;([\s\S]*?)&lt;\/h[1-3]&gt;/g)].filter((m) =&gt; !m[0].includes(&quot;product-name&quot;)).map((m) =&gt; ({ at: m.index!, h: unesc(m[1].replace(/&lt;[^&gt;]+&gt;/g, &quot;&quot;)).trim() })),
+    ...[...html.matchAll(/&lt;div class=&quot;product-tile&quot; /g)].map((m) =&gt; ({ at: m.index!, h: &quot;&quot; })),
+  ].sort((a, b) =&gt; a.at - b.at);
+  let from = &quot;&quot;, section = &quot;&quot;;
+  marks.forEach((mk, i) =&gt; {
+    if (mk.h) {
+      const d = norm(mk.h).match(/^desde el (\d{1,2}) de ([a-z]+) de (\d{4})/);
+      if (d &amp;&amp; MESES.includes(d[2])) { from = `${d[3]}-${String(MESES.indexOf(d[2]) + 1).padStart(2, &quot;0&quot;)}-${d[1].padStart(2, &quot;0&quot;)}`; section = &quot;&quot;; }
+      else section = norm(mk.h);
+      return;
+    }
+    if (!/^ofertas (en|extra)/.test(section) || (from &amp;&amp; from &gt; today)) return;   // bazar, o aún no ha empezado
+    const tile = html.slice(mk.at, marks[i + 1]?.at ?? mk.at + 20000);
+    let price = num(tagText(tile, &quot;tag-current-price-amount&quot;));
+    if (!(price &gt; 0)) return;
+    const name = tagText(tile, &quot;product-name&quot;, &quot;h2&quot;), brand = tagText(tile, &quot;brand-name&quot;, &quot;p&quot;).replace(/®/g, &quot;&quot;).trim();
+    const href = tile.match(/href=&quot;(https:\/\/www\.aldi\.es\/producto\/[^&quot;]+?-(\d+)\.html)&quot;/);
+    if (!name || !href) return;
+    const old = num(tagText(tile, &quot;tag-cross-price-label&quot;)), sales = tagText(tile, &quot;tag-sales-unit&quot;);
+    // &quot;kg = 2.00&quot;, &quot;100-ml = 0.57&quot;, &quot;unidad = 2.50&quot; → precio por kg/L/ud
+    const bp = tagText(tile, &quot;tag-base-price&quot;).match(/^(.+?)\s*=\s*([\d.,]+)/);
+    const [unit, factor] = bp ? refUnit(bp[1].replace(&quot;-&quot;, &quot; &quot;)) : [&quot;ud&quot;, 1];
+    let per = bp ? num(bp[2]) : 0;
+    // &quot;2ª ud al -50%&quot;: el precio que enseña es el de la 2ª unidad; se usa el medio comprando las dos (&quot;PVP/medio 2,69 €&quot;).
+    const promo = tagText(tile, &quot;tag-promo-label&quot;), extra = tagText(tile, &quot;tag-additional-info&quot;);
+    const avg = num(extra.match(/PVP\/?\s*medio\s*([\d.,]+)/i)?.[1]);
+    if (avg &gt; price) { per = per * avg / price; price = avg; }
+    const fromSales = sizeFromName(sales) ?? sizeFromName(name);
+    const amount = per &gt; 0 ? fixSize(`${name} ${sales}`, r3((price / per) * factor), unit) : fromSales?.[0] ?? 1;
+    const u = per &gt; 0 ? unit : fromSales?.[1] ?? &quot;ud&quot;;
+    const offer = [
+      old &gt; price ? `Antes ${old.toFixed(2).replace(&quot;.&quot;, &quot;,&quot;)} €` : &quot;&quot;,
+      promo &amp;&amp; !/€|formato/i.test(promo) &amp;&amp; !/^-\d+ ?%$/.test(promo) ? promo : &quot;&quot;,   // &quot;2ª ud al -50%&quot;; el -12 % ya lo dice &quot;Antes&quot;
+      /comprando/i.test(extra) ? extra : avg &gt; 0 ? &quot;precio medio comprando 2&quot; : &quot;&quot;,
+      from ? `desde el ${from.slice(8)}/${from.slice(5, 7)}` : &quot;&quot;,
+    ].filter(Boolean).join(&quot; · &quot;) || &quot;Oferta de la semana&quot;;
+    const sec = ALDI_SECTION.find(([re]) =&gt; re.test(section))?.[1];
+    const guess = guessCat(name);
+    out.push({
+      sid: &quot;aldi&quot;, ext_id: href[2], name, brand, ean: &quot;&quot;,
+      price, ref_price: per &gt; 0 ? r3(per / factor) : r3(price / amount), ref_unit: u, amount, unit: u,
+      // La foto en tamaño pequeño (360 px), como la enseña su web en el listado.
+      img: unesc(tile.match(/srcSet=&quot;([^ &quot;]+) 360w/)?.[1] ?? tile.match(/&lt;img[^&gt;]*\ssrc=&quot;([^&quot;]+)/)?.[1] ?? &quot;&quot;), url: href[1], offer,
+      // La sección manda en fruta, carne y pan; en despensa y limpieza (mezclan de todo) manda el nombre.
+      cat: sec &amp;&amp; !/despensa|limpieza/.test(norm(sec)) ? sec : guess !== &quot;Otros&quot; ? guess : sec ?? &quot;Otros&quot;,
+      search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
+    });
+  });
+  return out;
+}
+
 // ---------- Supabase por su API web ----------
 function sb() {
   const url = env(&quot;SUPABASE_URL&quot;), key = env(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;);
@@ -1001,6 +1068,18 @@ async function runTask(task: string, st: State): Promise&lt;string[]&gt; {
     info.lidl = (info.lidl ?? 0) + rows.length;
     return [];
   }
+  if (store === &quot;aldi&quot;) {
+    const robots = await get(&quot;https://www.aldi.es/robots.txt&quot;, { headers: { Accept: &quot;text/plain&quot; } });
+    const deny = robots.ok ? robotsDisallows(await robots.text()) : (await robots.body?.cancel(), []);
+    if (deny.some((re) =&gt; re.test(&quot;/ofertas.html&quot;))) throw new Error(&quot;El robots.txt de Aldi ya no permite leer sus ofertas&quot;);
+    await sleep(1000);
+    const res = await get(&quot;https://www.aldi.es/ofertas.html&quot;, { headers: { Accept: &quot;text/html&quot; } });
+    if (!res.ok) { await res.body?.cancel(); throw new Error(`www.aldi.es respondió ${res.status}`); }
+    const rows = aldiRows(await res.text(), today());
+    await upsert(rows);
+    info.aldi = rows.length;
+    return [];
+  }
   if (task === &quot;apply&quot;) {
     info.apply = await rest(&quot;rpc/apply_store_prices&quot;, { method: &quot;POST&quot;, body: &quot;{}&quot; });
     return [];
@@ -1009,12 +1088,13 @@ async function runTask(task: string, st: State): Promise&lt;string[]&gt; {
 }
 
 function newQueue() {
-  const stores = (env(&quot;SYNC_STORES&quot;) || &quot;mercadona,consum,dia,lidl&quot;).split(&quot;,&quot;).map((s) =&gt; s.trim());
+  const stores = (env(&quot;SYNC_STORES&quot;) || &quot;mercadona,consum,dia,lidl,aldi&quot;).split(&quot;,&quot;).map((s) =&gt; s.trim());
   const q: string[] = [];
   if (stores.includes(&quot;mercadona&quot;)) q.push(&quot;mc:init&quot;);
   if (stores.includes(&quot;consum&quot;)) q.push(&quot;cs:0&quot;);
   if (stores.includes(&quot;dia&quot;)) q.push(&quot;dia:1&quot;);
   if (stores.includes(&quot;lidl&quot;)) q.push(&quot;lidl:init&quot;);
+  if (stores.includes(&quot;aldi&quot;)) q.push(&quot;aldi&quot;);
   if (stores.includes(&quot;mercadona&quot;)) q.push(&quot;mc:ean&quot;);
   q.push(&quot;apply&quot;);
   return q;
@@ -1073,7 +1153,7 @@ async function handle(req: Request): Promise&lt;Response&gt; {
   }
   if (!st.queue.length) st.finished_at = new Date().toISOString();
   await save({ locked_until: null });
-  console.log(`sync-prices: ${done} tareas, quedan ${st.queue.length}`, JSON.stringify({ m: st.info.mercadona, c: st.info.consum, d: st.info.dia, l: st.info.lidl }));
+  console.log(`sync-prices: ${done} tareas, quedan ${st.queue.length}`, JSON.stringify({ m: st.info.mercadona, c: st.info.consum, d: st.info.dia, l: st.info.lidl, a: st.info.aldi }));
 
   // Si queda trabajo, la base de datos vuelve a lanzar la función (sin esperar a que esta termine).
   if (st.queue.length) await rest(&quot;rpc/kick_sync&quot;, { method: &quot;POST&quot;, body: &quot;{}&quot; }).catch((e) =&gt; console.error(&quot;kick_sync&quot;, e));

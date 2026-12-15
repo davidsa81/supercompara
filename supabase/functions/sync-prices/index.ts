@@ -1,13 +1,13 @@
 // SuperCompara · función "sync-prices" (Supabase Edge Function)
 // Cada noche recorre las tiendas online de Mercadona (precios del almacén de tu código postal), Consum y Dia, y las
-// ofertas de la semana de Lidl (su web no tiene el catálogo completo),
+// ofertas de la semana de Lidl y Aldi (sus webs no tienen el catálogo completo con precios),
 // guarda su catálogo en "store_products" y pasa los precios a los productos de la app vinculados.
 // La lanza la base de datos (precios-automaticos.sql): avanza un trozo cada vez y se vuelve a lanzar hasta acabar.
 //
 // Al desplegarla: desactiva "Verify JWT" (la protege su propia clave secreta, guardada en la base de datos).
 // Secretos opcionales (Edge Functions → Secrets):
 //   SYNC_POSTAL_CODE   código postal para Mercadona (por defecto 30510)
-//   SYNC_STORES        tiendas a recorrer, separadas por comas (por defecto mercadona,consum,dia,lidl)
+//   SYNC_STORES        tiendas a recorrer, separadas por comas (por defecto mercadona,consum,dia,lidl,aldi)
 //   SYNC_LIDL_PROVINCE provincia para los precios de Lidl, que cambian por zonas (por defecto Murcia)
 //   SYNC_EAN_PER_DAY   fichas de Mercadona a consultar por noche para conocer su código de barras (por defecto 600)
 // Sin librerías externas: solo llamadas web (fetch).
@@ -60,7 +60,7 @@ const CAT_RULES: [RegExp, string][] = [
   [/limpieza|hogar|detergente|suavizante|lejia|friegasuelos|papel higienico|papel de cocina|servilleta|droguer|lavavajillas|insecticida|bolsas de basura|estropajo|antical|limpion|ambientador|quitamanchas/, "Limpieza"],
   [/congelad|helad/, "Congelados"],
   [/pan de hamburguesa|pan hot dog|pan de burger|tortillas? de trigo|\bwrap/, "Panadería"],
-  [/zumo|nectar|smoothie/, "Bebidas"],
+  [/zumo|nectar|smoothie|sidra/, "Bebidas"],
   [/frit[oa]s?\b|salsa|conserva|tarro|ketchup|mayonesa|tortita|pure\b|gazpacho|crema de|\bcaldos?\b|pastillas de caldo/, "Despensa"],
   [/fruta|verdura|hortaliza|ensalada|lechuga|patata|cebolla|tomate|zanahoria|raic|setas|platano|banana|manzana|naranja|limon|uva\b|pera\b|melon|sandia|berenjena|calabac|calabaza|pimiento|pepino|\bajos?\b|puerro|brocoli|coliflor|\bcol\b|repollo|judia verde|esparrago|alcachofa|champi|espinaca|acelga|apio|rabano|nabo|boniato|fresa|kiwi|mango|pina\b|aguacate|melocoton|nectarina|ciruela|cereza|mandarina|pomelo|granada|caqui|higo|chirimoya|frambuesa|arandano/, "Frutas y verduras"],
   [/carne|pescado|marisco|charcuter|embutido|pollo|cerdo|vacuno|ternera|cordero|jamon|aves|salchicha|chorizo|bacon|panceta|atun fresco|salmon|merluza|fuet|espetec|longaniza|salchichon|sobrasada|lomo|pavo|morcilla|butifarra|mortadela|cecina|picada|burger (de |mixta)|pelota de cocido|para cocido|gamba|langostino|calamar|sepia|dorada|lubina|bacalao/, "Carne y pescado"],
@@ -289,6 +289,73 @@ export function robotsDisallows(txt: string): RegExp[] {
   return out;
 }
 
+// ---------- Aldi ----------
+// Aldi tampoco vende por internet: en su web solo pone precio a las ofertas (el resto del surtido sale sin precio).
+// Se lee su página de ofertas (permitida en su robots.txt) y se cogen solo las secciones de comida y droguería
+// («Ofertas en fruta y verdura», «… carne y pescado», «… despensa y refrigerados», «Ofertas extra de fin de semana»…),
+// no las de bazar (moda, hogar, menaje). Precios de la península.
+const ALDI_SECTION: [RegExp, string][] = [
+  [/fruta|verdura/, "Frutas y verduras"], [/carne|pescado/, "Carne y pescado"], [/\bpan\b|bolleria/, "Panadería"],
+  [/limpieza|cuidado personal/, "Limpieza"], [/despensa|refrigerad/, "Despensa"],
+];
+const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const tagText = (tile: string, id: string, tag = "span") =>
+  unesc((tile.match(new RegExp(`data-testid="${id}"[^>]*>([\\s\\S]*?)</${tag}>`))?.[1] ?? "").replace(/<!-- -->/g, "").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+export function aldiRows(html: string, today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Madrid" })): Row[] {
+  const out: Row[] = [], now = stamp();
+  // Encabezados (fechas "Desde el 14 de diciembre de 2026" y secciones) y fichas, en el orden de la página.
+  const marks = [
+    ...[...html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/g)].filter((m) => !m[0].includes("product-name")).map((m) => ({ at: m.index!, h: unesc(m[1].replace(/<[^>]+>/g, "")).trim() })),
+    ...[...html.matchAll(/<div class="product-tile" /g)].map((m) => ({ at: m.index!, h: "" })),
+  ].sort((a, b) => a.at - b.at);
+  let from = "", section = "";
+  marks.forEach((mk, i) => {
+    if (mk.h) {
+      const d = norm(mk.h).match(/^desde el (\d{1,2}) de ([a-z]+) de (\d{4})/);
+      if (d && MESES.includes(d[2])) { from = `${d[3]}-${String(MESES.indexOf(d[2]) + 1).padStart(2, "0")}-${d[1].padStart(2, "0")}`; section = ""; }
+      else section = norm(mk.h);
+      return;
+    }
+    if (!/^ofertas (en|extra)/.test(section) || (from && from > today)) return;   // bazar, o aún no ha empezado
+    const tile = html.slice(mk.at, marks[i + 1]?.at ?? mk.at + 20000);
+    let price = num(tagText(tile, "tag-current-price-amount"));
+    if (!(price > 0)) return;
+    const name = tagText(tile, "product-name", "h2"), brand = tagText(tile, "brand-name", "p").replace(/®/g, "").trim();
+    const href = tile.match(/href="(https:\/\/www\.aldi\.es\/producto\/[^"]+?-(\d+)\.html)"/);
+    if (!name || !href) return;
+    const old = num(tagText(tile, "tag-cross-price-label")), sales = tagText(tile, "tag-sales-unit");
+    // "kg = 2.00", "100-ml = 0.57", "unidad = 2.50" → precio por kg/L/ud
+    const bp = tagText(tile, "tag-base-price").match(/^(.+?)\s*=\s*([\d.,]+)/);
+    const [unit, factor] = bp ? refUnit(bp[1].replace("-", " ")) : ["ud", 1];
+    let per = bp ? num(bp[2]) : 0;
+    // "2ª ud al -50%": el precio que enseña es el de la 2ª unidad; se usa el medio comprando las dos ("PVP/medio 2,69 €").
+    const promo = tagText(tile, "tag-promo-label"), extra = tagText(tile, "tag-additional-info");
+    const avg = num(extra.match(/PVP\/?\s*medio\s*([\d.,]+)/i)?.[1]);
+    if (avg > price) { per = per * avg / price; price = avg; }
+    const fromSales = sizeFromName(sales) ?? sizeFromName(name);
+    const amount = per > 0 ? fixSize(`${name} ${sales}`, r3((price / per) * factor), unit) : fromSales?.[0] ?? 1;
+    const u = per > 0 ? unit : fromSales?.[1] ?? "ud";
+    const offer = [
+      old > price ? `Antes ${old.toFixed(2).replace(".", ",")} €` : "",
+      promo && !/€|formato/i.test(promo) && !/^-\d+ ?%$/.test(promo) ? promo : "",   // "2ª ud al -50%"; el -12 % ya lo dice "Antes"
+      /comprando/i.test(extra) ? extra : avg > 0 ? "precio medio comprando 2" : "",
+      from ? `desde el ${from.slice(8)}/${from.slice(5, 7)}` : "",
+    ].filter(Boolean).join(" · ") || "Oferta de la semana";
+    const sec = ALDI_SECTION.find(([re]) => re.test(section))?.[1];
+    const guess = guessCat(name);
+    out.push({
+      sid: "aldi", ext_id: href[2], name, brand, ean: "",
+      price, ref_price: per > 0 ? r3(per / factor) : r3(price / amount), ref_unit: u, amount, unit: u,
+      // La foto en tamaño pequeño (360 px), como la enseña su web en el listado.
+      img: unesc(tile.match(/srcSet="([^ "]+) 360w/)?.[1] ?? tile.match(/<img[^>]*\ssrc="([^"]+)/)?.[1] ?? ""), url: href[1], offer,
+      // La sección manda en fruta, carne y pan; en despensa y limpieza (mezclan de todo) manda el nombre.
+      cat: sec && !/despensa|limpieza/.test(norm(sec)) ? sec : guess !== "Otros" ? guess : sec ?? "Otros",
+      search: norm(`${name} ${brand}`), seen_at: now, updated_at: now,
+    });
+  });
+  return out;
+}
+
 // ---------- Supabase por su API web ----------
 function sb() {
   const url = env("SUPABASE_URL"), key = env("SUPABASE_SERVICE_ROLE_KEY");
@@ -416,6 +483,18 @@ async function runTask(task: string, st: State): Promise<string[]> {
     info.lidl = (info.lidl ?? 0) + rows.length;
     return [];
   }
+  if (store === "aldi") {
+    const robots = await get("https://www.aldi.es/robots.txt", { headers: { Accept: "text/plain" } });
+    const deny = robots.ok ? robotsDisallows(await robots.text()) : (await robots.body?.cancel(), []);
+    if (deny.some((re) => re.test("/ofertas.html"))) throw new Error("El robots.txt de Aldi ya no permite leer sus ofertas");
+    await sleep(1000);
+    const res = await get("https://www.aldi.es/ofertas.html", { headers: { Accept: "text/html" } });
+    if (!res.ok) { await res.body?.cancel(); throw new Error(`www.aldi.es respondió ${res.status}`); }
+    const rows = aldiRows(await res.text(), today());
+    await upsert(rows);
+    info.aldi = rows.length;
+    return [];
+  }
   if (task === "apply") {
     info.apply = await rest("rpc/apply_store_prices", { method: "POST", body: "{}" });
     return [];
@@ -424,12 +503,13 @@ async function runTask(task: string, st: State): Promise<string[]> {
 }
 
 function newQueue() {
-  const stores = (env("SYNC_STORES") || "mercadona,consum,dia,lidl").split(",").map((s) => s.trim());
+  const stores = (env("SYNC_STORES") || "mercadona,consum,dia,lidl,aldi").split(",").map((s) => s.trim());
   const q: string[] = [];
   if (stores.includes("mercadona")) q.push("mc:init");
   if (stores.includes("consum")) q.push("cs:0");
   if (stores.includes("dia")) q.push("dia:1");
   if (stores.includes("lidl")) q.push("lidl:init");
+  if (stores.includes("aldi")) q.push("aldi");
   if (stores.includes("mercadona")) q.push("mc:ean");
   q.push("apply");
   return q;
@@ -488,7 +568,7 @@ async function handle(req: Request): Promise<Response> {
   }
   if (!st.queue.length) st.finished_at = new Date().toISOString();
   await save({ locked_until: null });
-  console.log(`sync-prices: ${done} tareas, quedan ${st.queue.length}`, JSON.stringify({ m: st.info.mercadona, c: st.info.consum, d: st.info.dia, l: st.info.lidl }));
+  console.log(`sync-prices: ${done} tareas, quedan ${st.queue.length}`, JSON.stringify({ m: st.info.mercadona, c: st.info.consum, d: st.info.dia, l: st.info.lidl, a: st.info.aldi }));
 
   // Si queda trabajo, la base de datos vuelve a lanzar la función (sin esperar a que esta termine).
   if (st.queue.length) await rest("rpc/kick_sync", { method: "POST", body: "{}" }).catch((e) => console.error("kick_sync", e));
