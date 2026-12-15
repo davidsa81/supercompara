@@ -164,6 +164,15 @@ function costAt(pid, qty, sid) {
   const [pq, pu] = base(p.amount, p.unit), up = unitPrice(e);
   return up.u === pu ? qty * pq * up.v : qty * e.price;
 }
+/* Cantidad de una línea de ticket para comparar. Si lo pagado no cuadra con la cantidad leída y el precio de esa tienda
+   (p. ej. 4,82 € por "322 g" de picada que vale 6 €/kg: eran 2 bandejas de 0,4 kg), la cantidad del ticket está mal leída
+   y se saca de lo pagado. Hasta la mitad de precio se respeta (ofertas, 2x1). */
+function lineQ(l, sid) {
+  const q = +(l.q ?? l.qty) || 1, tot = +l.total || 0, ref = costAt(l.pid, 1, sid);
+  if (!(tot > 0) || !(ref > 0)) return {q, adj: false};
+  const r = tot / (q * ref);
+  return r > 1.6 || r < 0.45 ? {q: tot / ref, adj: true, was: q} : {q, adj: false};
+}
 /* Cómo se muestra el precio de cada producto, como se compra de verdad:
    fruta, verdura, carne y pescado frescos → €/kg · huevos → €/docena ·
    cerveza y refrescos en lata, tercio o botellín → € por lata · el resto (agua, tortitas, detergentes, higiene…) → € por envase.
@@ -1054,7 +1063,7 @@ function saveDraft() {
 function compareTicket(t) {
   return activeStores().filter(s => s.id !== t.sid).map(s => {
     let cost = 0, paid = 0, n = 0;
-    t.lines.forEach(l => { const c = costAt(l.pid, l.q ?? l.qty, s.id); if (c != null) { cost += c; paid += l.total; n++; } });
+    t.lines.forEach(l => { const c = costAt(l.pid, lineQ(l, t.sid).q, s.id); if (c != null) { cost += c; paid += l.total; n++; } });
     return {s, cost, paid, n, diff: paid - cost};
   }).filter(r => r.n).sort((a, b) => b.diff / b.paid - a.diff / a.paid);
 }
@@ -1172,7 +1181,7 @@ function dashAlt(ts) {
   return activeStores().map(s => {
     let paid = 0, cost = 0, n = 0;
     for (const t of ts) if (t.sid !== s.id) for (const l of t.lines) {
-      const c = costAt(l.pid, l.q ?? l.qty, s.id);
+      const c = costAt(l.pid, lineQ(l, t.sid).q, s.id);
       if (c != null && l.total > 0) { cost += c; paid += l.total; n++; }
     }
     return {s, paid, cost, n, diff: paid - cost};
@@ -1185,10 +1194,10 @@ function cmpRows(ts, sid) {
   const by = new Map(), miss = new Set();
   for (const t of ts) if (t.sid !== sid) for (const l of t.lines) {
     if (!prod(l.pid) || !(l.total > 0)) continue;
-    const q = +(l.q ?? l.qty) || 1, c = costAt(l.pid, q, sid);
+    const lq = lineQ(l, t.sid), q = lq.q, c = costAt(l.pid, q, sid);
     if (c == null) { miss.add(l.pid); continue; }
-    const r = by.get(l.pid + '|' + t.sid) || by.set(l.pid + '|' + t.sid, {pid: l.pid, from: t.sid, q: 0, paid: 0, cost: 0, n: 0}).get(l.pid + '|' + t.sid);
-    r.q += q; r.paid += +l.total; r.cost += c; r.n++;
+    const r = by.get(l.pid + '|' + t.sid) || by.set(l.pid + '|' + t.sid, {pid: l.pid, from: t.sid, q: 0, was: 0, paid: 0, cost: 0, n: 0, adj: false}).get(l.pid + '|' + t.sid);
+    r.q += q; r.was += lq.adj ? lq.was : q; r.paid += +l.total; r.cost += c; r.n++; r.adj ||= lq.adj;
   }
   const rows = [...by.values()].map(r => ({...r, diff: r.paid - r.cost})).sort((a, b) => b.diff - a.diff);
   return {rows, miss: [...miss].filter(pid => !rows.some(r => r.pid === pid))};
@@ -1201,7 +1210,8 @@ function compareDlg(sid) {
   const A = alt.find(a => a.s.id === cmpSid), {rows, miss} = cmpRows(cur, cmpSid), S2 = store(cmpSid).name;
   const paid = rows.reduce((a, r) => a + r.paid, 0), cost = rows.reduce((a, r) => a + r.cost, 0), diff = paid - cost;
   const cheaper = rows.filter(r => r.diff > 0.005).length, dearer = rows.filter(r => r.diff < -0.005).length;
-  const qty = r => { const p = prod(r.pid), [pq, pu] = base(p.amount, p.unit); return pu === 'kg' && priceMode(p) === 'kg' ? fmtSize(r.q * pq, 'kg') : `${String(Math.round(r.q * 100) / 100).replace('.', ',')} ud`; };
+  const qty = (r, q = r.q) => { const p = prod(r.pid), [pq, pu] = base(p.amount, p.unit); return pu === 'kg' || pu === 'l' ? fmtSize(q * pq, pu) : `${String(Math.round(q * 100) / 100).replace('.', ',')} ud`; };
+  const nAdj = rows.filter(r => r.adj).length;
   openDlg(`<div class="hd"><h2>Tu compra en otra tienda</h2>${X}</div>
     <p class="mute" style="margin-top:0">Lo que compraste ${dashRange === 'mes' ? 'este mes' : 'en los últimos ' + esc(DASH_RANGES[dashRange])} y lo que pagaste, frente a lo que te costaría hoy en la tienda que elijas.</p>
     <div class="chips" role="group" aria-label="Comparar con">${alt.map(a => `<button class="chip${a.s.id === cmpSid ? ' on' : ''}" data-act="cmpSid" data-sid="${esc(a.s.id)}" aria-pressed="${a.s.id === cmpSid}">${dot(a.s.id)} ${esc(a.s.name)} <b class="${a.diff > 0 ? 'down' : 'up'}">${a.diff > 0 ? '−' : '+'}${eur(Math.abs(a.diff))}</b></button>`).join('')}</div>
@@ -1211,11 +1221,11 @@ function compareDlg(sid) {
     </div>
     <p class="mute">${cheaper} más barato${cheaper === 1 ? '' : 's'} en ${esc(S2)}, ${dearer} más caro${dearer === 1 ? '' : 's'}${rows.length - cheaper - dearer ? `, ${rows.length - cheaper - dearer} igual` : ''}.</p>
     <div class="card" style="padding:0;overflow-x:auto"><table class="cmpt"><thead><tr><th>Producto</th><th class="num">Pagaste</th><th class="num">En ${esc(S2)}</th><th class="num">Diferencia</th></tr></thead><tbody>
-    ${rows.map(r => { const p = prod(r.pid); return `<tr data-act="openProd" data-pid="${esc(r.pid)}" class="clk"><td><span class="name">${esc(p.name)}</span><br><span class="mute">${dot(r.from)} ${esc(store(r.from).name)} · ${qty(r)}</span></td>
+    ${rows.map(r => { const p = prod(r.pid); return `<tr data-act="openProd" data-pid="${esc(r.pid)}" class="clk"><td><span class="name">${esc(p.name)}</span><br><span class="mute">${dot(r.from)} ${esc(store(r.from).name)} · ${r.adj ? '≈' : ''}${qty(r)}</span>${r.adj ? `<br><span class="mute" style="font-size:12px">el ticket decía ${qty(r, r.was)}</span>` : ''}</td>
       <td class="num">${eur(r.paid)}</td><td class="num">${eur(r.cost)}</td>
       <td class="num"><b class="${r.diff > 0.005 ? 'down' : r.diff < -0.005 ? 'up' : 'mute'}">${Math.abs(r.diff) < 0.005 ? '=' : (r.diff > 0 ? '−' : '+') + eur(Math.abs(r.diff))}</b></td></tr>`; }).join('')}
     </tbody><tfoot><tr><th>Total</th><th class="num">${eur(paid)}</th><th class="num">${eur(cost)}</th><th class="num"><b class="${diff > 0 ? 'down' : 'up'}">${diff > 0 ? '−' : '+'}${eur(Math.abs(diff))}</b></th></tr></tfoot></table></div>
-    <p class="mute" style="font-size:13px">«−» es lo que ahorrarías en ${esc(S2)}; «+», lo que te costaría de más. Se usa el último precio conocido de ${esc(S2)} para la misma cantidad.${miss.length ? ` No cuentan ${miss.length} producto${miss.length === 1 ? '' : 's'} sin precio en ${esc(S2)}: ${miss.slice(0, 6).map(pid => esc(prod(pid).name)).join(', ')}${miss.length > 6 ? '…' : ''}.` : ''}</p>`);
+    <p class="mute" style="font-size:13px">«−» es lo que ahorrarías en ${esc(S2)}; «+», lo que te costaría de más. Se usa el último precio conocido de ${esc(S2)} para la misma cantidad.${nAdj ? ` En ${nAdj} producto${nAdj === 1 ? '' : 's'} (≈) la cantidad leída del ticket no cuadraba con lo pagado y se ha calculado con el precio de la tienda donde compraste.` : ''}${miss.length ? ` No cuentan ${miss.length} producto${miss.length === 1 ? '' : 's'} sin precio en ${esc(S2)}: ${miss.slice(0, 6).map(pid => esc(prod(pid).name)).join(', ')}${miss.length > 6 ? '…' : ''}.` : ''}</p>`);
 }
 // Cambios de precio en tus tiendas: primer precio del periodo frente al último.
 function dashPriceMoves(st, from) {
@@ -1753,7 +1763,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.9</p>`;
+    <p class="mute">SuperCompara · versión 0.9.10</p>`;
 }
 
 /* ---------- Cuenta ---------- */
