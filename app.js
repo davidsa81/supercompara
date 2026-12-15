@@ -1236,23 +1236,48 @@ function offerCard(r, i) {
       ${pimg({img: r.img || (validEan(r.ean) ? 'data:,' : ''), cat: r.cat, ean: r.ean}, 'pic')}
       <span class="name">${esc(r.name)}</span><span class="mute">${dot(r.sid)} ${esc(store(r.sid).name)}${r.brand ? ' · ' + esc(r.brand) : ''} · ${esc(sizeOf(r))}</span>
       <span class="tag warn" style="align-self:flex-start;white-space:normal">${esc(r.offer)}</span>
-      <span class="price">${rowPrice(r)}</span></button>
+      <span class="price">${rowPrice(r)}</span>
+      ${r.also?.length ? `<span class="mute also">También en ${r.also.map(x => `${dot(x.sid)} ${esc(store(x.sid).name)} <b>${eur(x.price)}</b>`).join(', ')}</span>` : ''}</button>
     ${p ? `<button class="sm addl${inList ? ' in' : ''}" data-act="addList" data-pid="${esc(pid)}">${inList ? 'En lista ✓' : '+ Lista'}</button>`
       : `<button class="sm addl" data-act="offPick" data-i="${i}">+ Añadir a mis productos</button>`}</div>`;
 }
 let offShown = [];
+// La misma oferta en varias tiendas (mismo código de barras, o misma marca, nombre y tamaño) va en una sola tarjeta:
+// la más barata, y debajo «También en Consum 3,99 €».
+function offKey(r) {
+  if (validEan(r.ean)) return 'e' + String(r.ean).replace(/^0+/, '');
+  const brand = norm(r.brand || ''); if (!brand) return 'x' + r.sid + r.ext_id;
+  const bw = new Set(mWords(brand)), [q, u] = base(r.amount, r.unit);
+  return 'n' + mWords(brand).join(' ') + '|' + mWords(r.name).filter(w => !bw.has(w)).sort().join(' ') + '|' + Math.round(q * 1000) + u;
+}
+function groupOffers(rows) {
+  const by = new Map(), out = [], ref = r => r.ref_price ?? r.price;
+  // Primero el código de barras: dos con el mismo código y distinto nombre se unen aunque el nombre no coincida.
+  const keyOf = new Map(rows.map(r => [r, offKey(r)]));
+  const nameKey = new Map();
+  rows.forEach(r => { const k = keyOf.get(r); if (k[0] === 'e' && norm(r.brand || '')) { const nk = offKey({...r, ean: ''}); if (!nameKey.has(nk)) nameKey.set(nk, k); } });
+  rows.forEach(r => { let k = keyOf.get(r); if (k[0] === 'n' && nameKey.has(k)) k = nameKey.get(k); (by.get(k) || by.set(k, []).get(k)).push(r); });
+  for (const g of by.values()) {
+    const sorted = g.slice().sort((a, b) => ref(a) - ref(b) || a.price - b.price);
+    const seen = new Set(), uniq = sorted.filter(r => !seen.has(r.sid) && seen.add(r.sid));   // una por tienda
+    out.push({...uniq[0], also: uniq.slice(1)});
+  }
+  return out;
+}
 function offList() {
   if (!offCache) return offErr ? `<div class="empty"><p>No se pudieron cargar las ofertas: ${esc(offErr)}</p><button data-act="offRetry">Reintentar</button></div>` : `<p class="empty">Cargando ofertas…</p>`;
   const ctx = offerCtx(), words = CL.searchWords(OFF.q);
   let rows = offCache.rows.filter(r => activeStores().some(s => s.id === r.sid) && (!OFF.sid || r.sid === OFF.sid) && (!OFF.cat || r.cat === OFF.cat)
     && words.every(w => r.search.includes(w)));
   rows.forEach(r => r.score = offerScore(r, ctx));
+  rows = groupOffers(rows).map(r => Object.assign(r, {score: Math.max(r.score, ...r.also.map(x => x.score))}));
   if (OFF.mine) rows = rows.filter(r => r.score >= 2);
   const pct = r => r.pct ?? -1;
   rows.sort(OFF.sort === 'pct' ? (a, b) => pct(b) - pct(a) : OFF.sort === 'price' ? (a, b) => a.price - b.price : (a, b) => b.score - a.score || pct(b) - pct(a));
   offShown = rows;
   if (!rows.length) return `<p class="empty">No hay ofertas con ese filtro.</p>`;
-  return `<p class="mute">${rows.length} ofertas</p><div class="pgrid">${rows.slice(0, OFF.limit).map(offerCard).join('')}</div>
+  const multi = rows.filter(r => r.also.length).length;
+  return `<p class="mute">${rows.length} ofertas${multi ? ` (${multi} en varias tiendas: sale la más barata)` : ''}</p><div class="pgrid">${rows.slice(0, OFF.limit).map(offerCard).join('')}</div>
     ${rows.length > OFF.limit ? `<button data-act="offMore" style="width:100%;margin-top:12px">Ver más (${rows.length - OFF.limit})</button>` : ''}`;
 }
 function viewOfertas() {
@@ -1274,7 +1299,7 @@ function viewOfertas() {
 function offersBlock() {
   if (!online()) return '';
   if (!offCache) { needOffers(); return ''; }
-  const ctx = offerCtx(), rows = offCache.rows.filter(r => activeStores().some(s => s.id === r.sid)).map(r => ({r, s: offerScore(r, ctx)})).filter(x => x.s >= 2)
+  const ctx = offerCtx(), rows = groupOffers(offCache.rows.filter(r => activeStores().some(s => s.id === r.sid))).map(r => ({r, s: Math.max(offerScore(r, ctx), ...r.also.map(x => offerScore(x, ctx)))})).filter(x => x.s >= 2)
     .sort((a, b) => b.s - a.s || (b.r.pct ?? -1) - (a.r.pct ?? -1)).map(x => x.r);
   const nAll = offCache.rows.length;
   if (!nAll) return '';
@@ -1655,7 +1680,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.6</p>`;
+    <p class="mute">SuperCompara · versión 0.9.7</p>`;
 }
 
 /* ---------- Cuenta ---------- */
