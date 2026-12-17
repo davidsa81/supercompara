@@ -1426,6 +1426,7 @@ function viewOfertas() {
     <div class="chips"><button class="chip btn${OFF.mine ? ' on' : ''}" data-act="offMine" aria-pressed="${OFF.mine}">⭐ Lo que compro</button>
       <button class="chip btn${!OFF.sid ? ' on' : ''}" data-act="offSid" data-v="">Todas las tiendas</button>${sids.map(s => `<button class="chip btn${OFF.sid === s ? ' on' : ''}" data-act="offSid" data-v="${esc(s)}">${dot(s)} ${esc(store(s).name)}</button>`).join('')}</div>
     <div class="chips"><button class="chip btn${!OFF.cat ? ' on' : ''}" data-act="offCat" data-v="">Todo</button>${cats.map(c => `<button class="chip btn${OFF.cat === c ? ' on' : ''}" data-act="offCat" data-v="${esc(c)}">${catArt(c, 20)} ${esc(c)}</button>`).join('')}</div>
+    ${(no => offCache && no.length ? `<p class="mute" style="margin:0 0 8px;font-size:13px">Sin ofertas automáticas de ${no.map(x => esc(x.name)).join(', ').replace(/, ([^,]*)$/, ' y $1')}: sus webs no dejan leer los precios automáticamente. Sus precios los puedes añadir a mano o con los tickets.</p>` : '')(activeStores().filter(x => !sids.includes(x.id)))}
     <div id="offList">${offList()}</div>`;
   return h;
 }
@@ -1815,7 +1816,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.13</p>`;
+    <p class="mute">SuperCompara · versión 0.9.14</p>`;
 }
 
 /* ---------- Cuenta ---------- */
