@@ -67,7 +67,7 @@ Extrae cada línea de producto:
 
 const MAX_BYTES = 15_000_000;
 const IMG_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const env = (k: string) => (Deno.env.get(k) ?? "").trim();
+const env = (k: string) => (Deno.env.get(k) ?? "").trim().replace(/^["']|["']$/g, "").trim();
 
 type File64 = { type: string; data: string };
 type Result = { ticket: unknown; model: string; inTok: number; outTok: number };
@@ -100,7 +100,8 @@ Deno.serve(async (req) => {
 
 // ¿Qué proveedor y qué modelo? Se deduce de la clave salvo que AI_PROVIDER diga otra cosa.
 function provider() {
-  const key = env("AI_API_KEY") || env("OPENAI_API_KEY") || env("GEMINI_API_KEY") || env("ANTHROPIC_API_KEY");
+  const secret = ["AI_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY"].find((k) => env(k)) ?? "AI_API_KEY";
+  const key = env(secret);
   if (!key) throw new AIError("Falta la clave de la IA: añade el secreto AI_API_KEY en Supabase (Edge Functions → Secrets).", 500, "config");
   let kind = env("AI_PROVIDER").toLowerCase();
   if (!kind) kind = key.startsWith("sk-ant-") ? "anthropic" : key.startsWith("AIza") ? "gemini" : "openai";
@@ -109,7 +110,7 @@ function provider() {
   if (!base && kind === "openai") base = key.startsWith("sk-or-") ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1";
   const model = env("AI_MODEL") || (kind === "anthropic" ? env("ANTHROPIC_MODEL") : "") ||
     { openai: key.startsWith("sk-or-") ? "openai/gpt-5-mini" : "gpt-5-mini", anthropic: "claude-opus-5-5", gemini: "gemini-2.5-flash" }[kind]!;
-  return { kind, key, model, base: base.replace(/\/+$/, "") };
+  return { kind, key, model, base: base.replace(/\/+$/, ""), secret };
 }
 
 async function handle(req: Request): Promise<Response> {
@@ -215,10 +216,12 @@ function normalize(t: any) {
 // Traduce los errores HTTP de cualquier proveedor a mensajes útiles.
 function httpError(ai: AI, status: number, detail: string): AIError {
   const d = detail.toLowerCase();
-  const who = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Google Gemini" }[ai.kind];
+  // El nombre del secreto no manda: el proveedor sale de cómo empieza la clave. Si no cuadran, se dice.
+  const who = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Google Gemini" }[ai.kind] +
+    (ai.secret === "ANTHROPIC_API_KEY" && ai.kind !== "anthropic" ? ` (el secreto ANTHROPIC_API_KEY tiene una clave de ${ai.kind === "gemini" ? "Gemini" : "OpenAI"}: las de Anthropic empiezan por sk-ant-)` : "");
   console.error(ai.kind, status, detail.slice(0, 500));
   if (status === 401 || (status === 400 && /api key not valid|invalid api key|api_key_invalid/.test(d)))
-    return new AIError(`La clave de ${who} no es válida. Revisa el secreto AI_API_KEY.`, 500, "config");
+    return new AIError(`La clave de ${who} no es válida. Revisa el secreto ${ai.secret}.`, 500, "config");
   if (/insufficient_quota|credit balance|billing|exceeded your current quota|payment/.test(d))
     return new AIError(`La cuenta de ${who} no tiene saldo o superó su límite de gasto.`, 500, "config");
   if (status === 404 || /model_not_found|does not exist|not have access to (the )?model|not found for api version|unknown model|invalid model/.test(d))
