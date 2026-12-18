@@ -221,7 +221,7 @@ function httpError(ai: AI, status: number, detail: string): AIError {
     return new AIError(`La clave de ${who} no es válida. Revisa el secreto AI_API_KEY.`, 500, "config");
   if (/insufficient_quota|credit balance|billing|exceeded your current quota|payment/.test(d))
     return new AIError(`La cuenta de ${who} no tiene saldo o superó su límite de gasto.`, 500, "config");
-  if (status === 404 || /model_not_found|does not exist|not found for api version|unknown model|invalid model/.test(d))
+  if (status === 404 || /model_not_found|does not exist|not have access to (the )?model|not found for api version|unknown model|invalid model/.test(d))
     return new AIError(`El modelo "${ai.model}" no está disponible en tu cuenta de ${who}. Pon otro en el secreto AI_MODEL.`, 500, "config");
   if (status === 403) return new AIError(`La clave de ${who} no tiene permiso para usar "${ai.model}".`, 500, "config");
   if (status === 429) return new AIError("Servicio de IA saturado, prueba en un minuto.", 503, "busy");
@@ -244,7 +244,22 @@ async function post(ai: AI, url: string, headers: Record<string, string>, body: 
 }
 
 // ---- OpenAI y compatibles (OpenRouter, Mistral, DeepSeek, Groq, Together…) ----
+// Si la cuenta no tiene el modelo (cuentas nuevas o proyectos con modelos limitados), se prueba con el siguiente.
+const OPENAI_MODELS = ["gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini"];
+const noModel = (e: unknown) => { const st = (e as { httpStatus?: number }).httpStatus, raw = String((e as { raw?: string }).raw ?? "").toLowerCase();
+  return st === 404 || /model_not_found|does not exist|not have access to (the )?model|unknown model|invalid model/.test(raw) || (st === 403 && /model/.test(raw)); };
 async function withOpenAI(ai: AI, files: File64[]): Promise<Result> {
+  const known = /api\.openai\.com|openrouter\.ai/.test(ai.base), pre = ai.base.includes("openrouter") ? "openai/" : "";
+  const models = known ? [ai.model, ...OPENAI_MODELS.map((m) => pre + m).filter((m) => m !== ai.model)] : [ai.model];
+  for (let i = 0; ; i++) {
+    try { return await withOpenAIModel({ ...ai, model: models[i] }, files); }
+    catch (e) {
+      if (i + 1 >= models.length || !noModel(e)) { if (i > 0 && noModel(e)) throw new AIError(`Tu cuenta de OpenAI no tiene ninguno de estos modelos: ${models.join(", ")}. Pon uno que tengas en el secreto AI_MODEL.`, 500, "config"); throw e; }
+      console.warn(`Modelo ${models[i]} no disponible; se prueba ${models[i + 1]}`);
+    }
+  }
+}
+async function withOpenAIModel(ai: AI, files: File64[]): Promise<Result> {
   const content: unknown[] = files.map((f) => f.type === "application/pdf"
     ? { type: "file", file: { filename: "ticket.pdf", file_data: `data:application/pdf;base64,${f.data}` } }
     : { type: "image_url", image_url: { url: `data:${f.type};base64,${f.data}`, detail: "high" } });

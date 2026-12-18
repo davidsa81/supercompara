@@ -768,7 +768,7 @@ async function aiPost(kind, url, headers, body) {
     const err = new Error(
       res.status === 401 || /api key not valid|invalid api key|api_key_invalid/.test(d) ? `La clave de ${who} no es válida. Revísala en Ajustes.`
       : /insufficient_quota|credit balance|billing|exceeded your current quota|payment/.test(d) ? `La cuenta de ${who} no tiene saldo o superó su límite de gasto.`
-      : res.status === 404 || /model_not_found|does not exist|unknown model|invalid model/.test(d) ? `El modelo "${body.model || ''}" no está disponible en tu cuenta de ${who}. Cambia el modelo en Ajustes.`
+      : res.status === 404 || /model_not_found|does not exist|not have access to (the )?model|unknown model|invalid model/.test(d) ? `El modelo "${body.model || ''}" no está disponible en tu cuenta de ${who}. Cambia el modelo en Ajustes.`
       : res.status === 429 ? 'Demasiadas peticiones seguidas. Espera un minuto.'
       : `Error del servicio de IA (${res.status}).`);
     err.status = res.status; err.raw = txt; throw err;
@@ -791,16 +791,25 @@ async function readTicketAI(files) {
     const content = files.map(f => f.type === 'application/pdf'
       ? {type: 'file', file: {filename: 'ticket.pdf', file_data: `data:application/pdf;base64,${f.data}`}}
       : {type: 'image_url', image_url: {url: `data:${f.type};base64,${f.data}`, detail: 'high'}});
-    const reasoning = /^(openai\/)?(gpt-5|o\d)/.test(model);
-    const req = (format, extra = '') => ({model, messages: [{role: 'user', content: [...content, {type: 'text', text: TICKET_PROMPT + extra}]}],
-      response_format: format, max_completion_tokens: 32000, ...(reasoning && !extra ? {reasoning_effort: 'low'} : {})});
+    const req = (model, format, extra = '') => ({model, messages: [{role: 'user', content: [...content, {type: 'text', text: TICKET_PROMPT + extra}]}],
+      response_format: format, max_completion_tokens: 32000, ...(/^(openai\/)?(gpt-5|o\d)/.test(model) && !extra ? {reasoning_effort: 'low'} : {})});
     const url = (kind === 'openrouter' ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1') + '/chat/completions';
     const h = {Authorization: `Bearer ${key}`};
+    // Si la cuenta no tiene el modelo (cuentas nuevas o proyectos con modelos limitados), se prueba con el siguiente.
+    const pre = kind === 'openrouter' ? 'openai/' : '', models = [model, ...['gpt-5-mini', 'gpt-4.1-mini', 'gpt-4o-mini'].map(m => pre + m).filter(m => m !== model)];
+    const noModel = e => e.status === 404 || /model_not_found|does not exist|not have access to (the )?model|unknown model|invalid model/i.test(e.raw || '') || (e.status === 403 && /model/i.test(e.raw || ''));
     let r;
-    try { r = await aiPost(kind, url, h, req({type: 'json_schema', json_schema: {name: 'ticket', strict: true, schema: TICKET_SCHEMA}})); }
-    catch (e) {
-      if (e.status !== 400 || !/response_format|json_schema|schema|reasoning_effort/i.test(e.raw || '')) throw e;
-      r = await aiPost(kind, url, h, req({type: 'json_object'}, schemaText));
+    for (let i = 0; !r; i++) {
+      try {
+        try { r = await aiPost(kind, url, h, req(models[i], {type: 'json_schema', json_schema: {name: 'ticket', strict: true, schema: TICKET_SCHEMA}})); }
+        catch (e) {
+          if (e.status !== 400 || !/response_format|json_schema|schema|reasoning_effort/i.test(e.raw || '')) throw e;
+          r = await aiPost(kind, url, h, req(models[i], {type: 'json_object'}, schemaText));
+        }
+      } catch (e) {
+        if (!noModel(e)) throw e;
+        if (i + 1 >= models.length) throw new Error(`Tu cuenta de ${AI_NAME[kind]} no tiene ninguno de estos modelos: ${models.join(', ')}. Pon uno que tengas en Ajustes.`);
+      }
     }
     const ch = r.choices?.[0];
     if (ch?.message?.refusal) throw new Error('La IA no ha podido procesar esta imagen.');
@@ -1815,7 +1824,7 @@ function viewAjustes() {
        <div class="row"><button data-act="export">Exportar</button>${online() ? '' : `<label class="btn" style="margin:0;display:inline-flex;align-items:center;color:var(--ink)">Importar archivo<input type="file" id="importFile" accept="application/json,.json" hidden></label>`}</div>
       <textarea id="exportBox" hidden readonly></textarea></div>
     ${online() ? '' : `<h3>Borrar datos</h3><div class="card"><div class="row">${S.sample ? `<button data-act="clearSample">Borrar datos de ejemplo</button>` : ''}<button data-act="resetAll">Borrar todo</button></div></div>`}
-    <p class="mute">SuperCompara · versión 0.9.15</p>`;
+    <p class="mute">SuperCompara · versión 0.9.16</p>`;
 }
 
 /* ---------- Cuenta ---------- */
